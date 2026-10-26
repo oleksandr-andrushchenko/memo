@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.py[cod]
+*.egg
+*.egg-info/
+dist/
+build/
+*.log
+
+# Virtual environment
+venv/
+env/
+.venv/
+
+# IDE files
+.idea/
+.vscode/
+
+# Environment files
+.env
+.env.prod
+
+# Custom
+# Track importer Python scripts; ignore their source data and runtime artifacts.
+info.txt
+.site-build/
+.code-build/
+.tmp/
+
+shared/data.json
+static/*
+!static/styles.css
+!static/scripts.js
+!static/robots.txt
