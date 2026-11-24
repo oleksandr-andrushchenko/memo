@@ -1,0 +1,91 @@
+name: memo-tests
+
+services:
+  web-lambda:
+    build:
+      context: .
+      dockerfile: web-lambda/Dockerfile
+    ports:
+      - "127.0.0.1:${WEB_LAMBDA_PORT:-6210}:5000"
+    depends_on:
+      api-lambda:
+        condition: service_healthy
+
+  api-lambda:
+    build:
+      context: .
+      dockerfile: api-lambda/Dockerfile
+    ports:
+      - "127.0.0.1:${API_LAMBDA_PORT:-6211}:5000"
+    environment: &test-database
+      MEMO_TEST_NETWORK_GUARD: "1"
+      TEST_EXTERNAL_CALL_LOG: /test-audit/external-calls.jsonl
+      PYTHONPATH: /app/shared:/app/api-lambda:/app/scripts:/test-support
+      APP_STAGE: local
+      APP_ENV: test
+      AUTH_PROVIDER: local
+      EMAIL_FILES_DIR: /app/.emails
+      STORAGE_BACKEND: dynamodb
+      AWS_REGION: us-west-2
+      AWS_ACCESS_KEY_ID: dummy
+      AWS_SECRET_ACCESS_KEY: dummy
+      AWS_SESSION_TOKEN: ""
+      AWS_EC2_METADATA_DISABLED: "true"
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      DYNAMODB_TABLE: app_test
+      ALLOWED_HOSTS: localhost:5000,api-lambda:5000,web-lambda:5000,localhost:${WEB_LAMBDA_PORT:-6210},localhost:${API_LAMBDA_PORT:-6211}
+      ALLOWED_ORIGIN: http://web-lambda:5000
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - ./tests/site-config.json:/app/shared/data.json:ro
+      - ./tests/support:/test-support:ro
+      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+  db-init:
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile
+    environment: *test-database
+    command: [python3, scripts/local_dynamodb.py, create]
+    depends_on:
+      - dynamodb
+    volumes:
+      - ./tests/site-config.json:/app/shared/data.json:ro
+      - ./tests/support:/test-support:ro
+      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+  tests:
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    environment:
+      <<: *test-database
+      PYTHONPATH: /app/shared:/app/api-lambda:/app/scripts:/test-support
+      API_TEST_BASE_URL: http://api-lambda:5000
+      WEB_TEST_BASE_URL: http://web-lambda:5000
+      RUN_SERVICE_TESTS: "1"
+    depends_on:
+      web-lambda:
+        condition: service_started
+      api-lambda:
+        condition: service_healthy
+    command: [tail, -f, /dev/null]
+    volumes:
+      - ./tests/site-config.json:/app/shared/data.json:ro
+      - ./tests/support:/test-support:ro
+      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    ports:
+      - "127.0.0.1:${DYNAMODB_PORT:-6212}:8000"
+    command: "-jar DynamoDBLocal.jar -inMemory -sharedDb"
+
+# No development files, credentials, or database volumes are mounted here.

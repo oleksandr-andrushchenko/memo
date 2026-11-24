@@ -1,0 +1,307 @@
+"""DynamoDB adapter shared by local containers and the Lambda runtime.
+
+Vote records and their per-item/per-actor counters change in one transaction.
+Directory records support consistent enumeration without full-table scans.
+"""
+
+import hashlib
+import secrets
+import time
+import uuid
+
+import boto3
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+from botocore.exceptions import ClientError
+
+from .store import SINGLE_VOTE_CONFLICT, Problem, Store, clean_text, clean_website_url, now
+
+
+class DynamoStore:
+    def __init__(self, table, endpoint="", region="us-west-2"):
+        self.table = table
+        self.client = boto3.client("dynamodb", region_name=region, endpoint_url=endpoint or None)
+        self.serializer = TypeSerializer()
+        self.deserializer = TypeDeserializer()
+
+    def encode(self, record):
+        return {key: self.serializer.serialize(value) for key, value in record.items()}
+
+    def decode(self, record):
+        return {key: self.deserializer.deserialize(value) for key, value in record.items()}
+
+    def get(self, pk, sk):
+        item = self.client.get_item(TableName=self.table, Key=self.encode({"pk": pk, "sk": sk}), ConsistentRead=True).get("Item")
+        return self.decode(item) if item else None
+
+    def query(self, pk, limit=None, reverse=False, prefix=None):
+        args = {"TableName": self.table, "KeyConditionExpression": "pk=:pk", "ExpressionAttributeValues": self.encode({":pk": pk}), "ConsistentRead": True, "ScanIndexForward": not reverse}
+        if limit:
+            args["Limit"] = limit
+        if prefix:
+            args["KeyConditionExpression"] += " AND begins_with(sk, :prefix)"
+            args["ExpressionAttributeValues"].update(self.encode({":prefix": prefix}))
+        rows = []
+        while True:
+            result = self.client.query(**args)
+            rows.extend(self.decode(item) for item in result["Items"])
+            if (limit and len(rows) >= limit) or not result.get("LastEvaluatedKey"):
+                return rows[:limit] if limit else rows
+            args["ExclusiveStartKey"] = result["LastEvaluatedKey"]
+
+    def batch(self, keys):
+        rows = []
+        for offset in range(0, len(keys), 100):
+            pending = {self.table: {"Keys": [self.encode(key) for key in keys[offset:offset + 100]], "ConsistentRead": True}}
+            for attempt in range(6):
+                result = self.client.batch_get_item(RequestItems=pending)
+                rows.extend(self.decode(item) for item in result.get("Responses", {}).get(self.table, []))
+                pending = result.get("UnprocessedKeys", {})
+                if not pending:
+                    break
+                time.sleep(0.02 * 2 ** attempt)
+            if pending:
+                raise Problem("Storage is busy. Please retry shortly.", 503)
+        return rows
+
+    def put_action(self, record):
+        return {"Put": {"TableName": self.table, "Item": self.encode(record), "ConditionExpression": "attribute_not_exists(pk)"}}
+
+    @staticmethod
+    def actor_view(record):
+        return {"id": record["pk"].removeprefix("ACTOR#"), "kind": record["kind"], "name": record["name"], "website_url": record.get("website_url", "")}
+
+    def account(self, identity, name, kind="human"):
+        if kind not in ("human", "agent"):
+            raise Problem("Choose Human or Agent.")
+        actor_id = hashlib.sha256(identity.encode()).hexdigest()[:32]
+        if not self.actor_by_id(actor_id):
+            record = {"pk": f"ACTOR#{actor_id}", "sk": "PROFILE", "kind": kind, "name": clean_text(name, "Display name", 32), "active_votes": 0, "created_at": now()}
+            try:
+                self.client.transact_write_items(TransactItems=[self.put_action(record), self.put_action({"pk": "DIRECTORY#actors", "sk": actor_id})])
+            except ClientError:
+                if not self.actor_by_id(actor_id):
+                    raise
+        return self.actor_by_id(actor_id)
+
+    def actor_by_id(self, actor_id):
+        row = self.get(f"ACTOR#{actor_id}", "PROFILE")
+        return self.actor_view(row) if row else None
+
+    def first_actor(self):
+        actors = self.batch([{"pk": f"ACTOR#{row['sk']}", "sk": "PROFILE"} for row in self.query("DIRECTORY#actors")])
+        if not actors:
+            return None
+        return self.actor_view(min(actors, key=lambda actor: (actor["created_at"], actor["pk"])))
+
+    def auth_get(self, key):
+        row = self.get(f"AUTH#{key}", "AUTH")
+        return row["data"] if row and ("expires_at" not in row or row["expires_at"] > time.time()) else None
+
+    def auth_put(self, key, data, expires=None, new=False):
+        record = {"pk": f"AUTH#{key}", "sk": "AUTH", "data": data}
+        if expires is not None:
+            record["expires_at"] = int(expires)
+        args = {"TableName": self.table, "Item": self.encode(record)}
+        if new:
+            args.update(ConditionExpression="attribute_not_exists(pk) OR expires_at <= :now", ExpressionAttributeValues=self.encode({":now": int(time.time())}))
+        try:
+            self.client.put_item(**args)
+            return True
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def auth_take(self, key):
+        result = self.client.delete_item(TableName=self.table, Key=self.encode({"pk": f"AUTH#{key}", "sk": "AUTH"}), ReturnValues="ALL_OLD")
+        row = self.decode(result["Attributes"]) if result.get("Attributes") else None
+        return row["data"] if row and ("expires_at" not in row or row["expires_at"] > time.time()) else None
+
+    def auth_patch(self, key, changes):
+        names = {"#data": "data", **{f"#f{index}": name for index, name in enumerate(changes)}}
+        values = {f":v{index}": value for index, value in enumerate(changes.values())}
+        expression = "SET " + ", ".join(f"#data.#f{index}=:v{index}" for index in range(len(changes)))
+        self.client.update_item(TableName=self.table, Key=self.encode({"pk": f"AUTH#{key}", "sk": "AUTH"}), UpdateExpression=expression, ExpressionAttributeNames=names, ExpressionAttributeValues=self.encode(values), ConditionExpression="attribute_exists(pk)")
+
+    def auth_rate(self, key, maximum, seconds):
+        stamp = int(time.time())
+        try:
+            self.client.update_item(TableName=self.table, Key=self.encode({"pk": f"AUTH#RATE#{key}:{stamp // seconds}", "sk": "AUTH"}), UpdateExpression="SET expires_at=:expiry ADD #count :one", ConditionExpression="attribute_not_exists(#count) OR #count < :max", ExpressionAttributeNames={"#count": "count"}, ExpressionAttributeValues=self.encode({":expiry": stamp + seconds, ":one": 1, ":max": maximum}))
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise Problem("Too many attempts. Please try again later.", 429) from None
+            raise
+
+    def visit(self, token):
+        self.client.put_item(TableName=self.table, Item=self.encode({"pk": "DIRECTORY#visitors", "sk": Store.token_hash(token)}))
+
+    def create_actor(self, kind="human", name="Visitor"):
+        if kind not in ("human", "agent"):
+            raise Problem("Unknown participant type.")
+        name = clean_text(name, "Display name", 32)
+        actor_id = uuid.uuid4().hex
+        token = secrets.token_urlsafe(32)
+        profile = {"pk": f"ACTOR#{actor_id}", "sk": "PROFILE", "kind": kind, "name": name, "active_votes": 0, "created_at": now()}
+        self.client.transact_write_items(TransactItems=[
+            self.put_action(profile),
+            self.put_action({"pk": f"TOKEN#{Store.token_hash(token)}", "sk": "TOKEN", "actor_id": actor_id}),
+            self.put_action({"pk": "DIRECTORY#actors", "sk": actor_id}),
+        ])
+        return self.actor_view(profile), token
+
+    def authenticate(self, token):
+        if not isinstance(token, str) or not token or len(token) > 200:
+            return None
+        mapping = self.get(f"TOKEN#{Store.token_hash(token)}", "TOKEN")
+        if not mapping:
+            return None
+        profile = self.get(f"ACTOR#{mapping['actor_id']}", "PROFILE")
+        return self.actor_view(profile) if profile else None
+
+    def rename(self, actor_id, name, *, website_url=None):
+        name = clean_text(name, "Display name", 32)
+        update = "SET #name=:name"
+        values = {":name": name}
+        if website_url is not None:
+            website_url = clean_website_url(website_url)
+            if website_url:
+                update += ", website_url=:website"
+                values[":website"] = website_url
+            else:
+                update += " REMOVE website_url"
+        self.client.update_item(TableName=self.table, Key=self.encode({"pk": f"ACTOR#{actor_id}", "sk": "PROFILE"}), UpdateExpression=update, ExpressionAttributeNames={"#name": "name"}, ExpressionAttributeValues=self.encode(values), ConditionExpression="attribute_exists(pk)")
+
+    def rate_limit(self, actor_id, action, maximum, seconds=60):
+        # Fixed windows bound sustained activity; chat also has an exact cooldown.
+        stamp = int(time.time())
+        try:
+            self.client.update_item(
+                TableName=self.table,
+                Key=self.encode({"pk": f"ACTOR#{actor_id}", "sk": f"RATE#{action}#{stamp // seconds}"}),
+                UpdateExpression="SET expires_at=:expires ADD #count :one",
+                ConditionExpression="attribute_not_exists(#count) OR #count < :maximum",
+                ExpressionAttributeNames={"#count": "count"},
+                ExpressionAttributeValues=self.encode({":expires": stamp + 3600, ":one": 1, ":maximum": maximum}),
+            )
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise Problem("Please slow down and try again shortly.", 429) from None
+            raise
+
+    def create_item(self, actor_id, title, details=""):
+        title = clean_text(title, "Proposal", 160, minimum=5)
+        details = clean_text(details, "Details", 1000, minimum=0)
+        self.rate_limit(actor_id, "proposal", 5)
+        item_id = uuid.uuid4().hex
+        record = {"pk": f"ITEM#{item_id}", "sk": "ITEM", "actor_id": actor_id, "title": title, "created_at": now(), "human_votes": 0, "agent_votes": 0, "total_votes": 0}
+        if details:
+            record["details"] = details
+        self.client.transact_write_items(TransactItems=[self.put_action(record), self.put_action({"pk": "DIRECTORY#items", "sk": item_id})])
+        return item_id
+
+    def vote(self, actor_id, item_id, supported, *, allow_multiple_votes=True):
+        if type(supported) is not bool:
+            raise Problem("supported must be true or false.")
+        item = self.get(f"ITEM#{item_id}", "ITEM")
+        if not item:
+            raise Problem("That proposal does not exist.", 404)
+        actor_key = {"pk": f"ACTOR#{actor_id}", "sk": "PROFILE"}
+        actor = self.get(**actor_key)
+        self.rate_limit(actor_id, "vote", 120)
+        vote_key = {"pk": f"ACTOR#{actor_id}", "sk": f"VOTE#{item_id}"}
+        delta = 1 if supported else -1
+        single_vote = supported and not allow_multiple_votes
+        actor_condition = "attribute_exists(pk)"
+        actor_values = {":delta": delta}
+        if single_vote:
+            actor_condition += " AND active_votes = :zero"
+            actor_values[":zero"] = 0
+        for attempt in range(5):
+            if bool(self.get(**vote_key)) == supported:
+                return
+            vote_action = self.put_action({**vote_key, "created_at": now()}) if supported else {"Delete": {"TableName": self.table, "Key": self.encode(vote_key), "ConditionExpression": "attribute_exists(pk)"}}
+            actions = [vote_action, {"Update": {
+                "TableName": self.table, "Key": self.encode({"pk": f"ITEM#{item_id}", "sk": "ITEM"}),
+                "UpdateExpression": "ADD #count :delta, total_votes :delta",
+                "ExpressionAttributeNames": {"#count": f"{actor['kind']}_votes"},
+                "ExpressionAttributeValues": self.encode({":delta": delta}),
+                "ConditionExpression": "attribute_exists(pk)",
+            }}, {"Update": {
+                "TableName": self.table, "Key": self.encode(actor_key),
+                "UpdateExpression": "ADD active_votes :delta",
+                "ExpressionAttributeValues": self.encode(actor_values),
+                "ConditionExpression": actor_condition,
+            }}]
+            try:
+                self.client.transact_write_items(TransactItems=actions)
+                return
+            except ClientError as error:
+                if error.response["Error"]["Code"] not in ("TransactionCanceledException", "TransactionConflictException"):
+                    raise
+                if single_vote:
+                    profile = self.get(**actor_key)
+                    if profile and profile["active_votes"] > 0:
+                        if self.get(**vote_key):
+                            return
+                        raise Problem(SINGLE_VOTE_CONFLICT, 409) from None
+                time.sleep(0.02 * 2 ** attempt)
+        if bool(self.get(**vote_key)) != supported:
+            raise Problem("The vote could not be saved. Please retry.", 503)
+
+    def message(self, actor_id, text):
+        text = clean_text(text, "Message", 500)
+        self.rate_limit(actor_id, "chat", 20)
+        stamp = int(time.time() * 1000)
+        try:
+            self.client.update_item(
+                TableName=self.table, Key=self.encode({"pk": f"ACTOR#{actor_id}", "sk": "CHAT_COOLDOWN"}),
+                UpdateExpression="SET last_at=:now, expires_at=:expires",
+                ConditionExpression="attribute_not_exists(last_at) OR last_at <= :cutoff",
+                ExpressionAttributeValues=self.encode({":now": stamp, ":expires": stamp // 1000 + 3600, ":cutoff": stamp - 2000}),
+            )
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise Problem("Please slow down and try again shortly.", 429) from None
+            raise
+        message_id = f"{stamp:016d}#{uuid.uuid4().hex}"
+        self.client.put_item(TableName=self.table, Item=self.encode({"pk": "CHAT#main", "sk": message_id, "actor_id": actor_id, "text": text, "created_at": now()}))
+        return message_id
+
+    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10):
+        if ranking not in ("human", "agent", "all") or view not in ("top", "newest", "all"):
+            raise Problem("Unknown proposal view or ranking.")
+        if not isinstance(offset, int) or not 0 <= offset <= 1_000_000:
+            raise Problem("Invalid page offset.")
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise Problem("Page size must be between 1 and 1000.")
+        actors = self.batch([{"pk": f"ACTOR#{row['sk']}", "sk": "PROFILE"} for row in self.query("DIRECTORY#actors")])
+        actor_map = {row["pk"].removeprefix("ACTOR#"): row for row in actors}
+        records = self.batch([{"pk": f"ITEM#{row['sk']}", "sk": "ITEM"} for row in self.query("DIRECTORY#items")])
+        my_votes = {row["sk"].removeprefix("VOTE#") for row in self.query(f"ACTOR#{actor_id}", prefix="VOTE#")} if actor_id else set()
+        items = []
+        stats = {kind: {"participants": 0, "voters": 0, "votes": 0, "proposals": 0} for kind in ("human", "agent")}
+        for actor in actors:
+            group = stats[actor["kind"]]
+            group["participants"] += 1
+            group["voters"] += int(actor.get("active_votes", 0) > 0)
+        for record in records:
+            author = actor_map.get(record["actor_id"]) or self.get(f"ACTOR#{record['actor_id']}", "PROFILE")
+            identifier = record["pk"].removeprefix("ITEM#")
+            item = {"id": identifier, "actor_id": record["actor_id"], "title": record["title"], "details": record.get("details", ""), "created_at": record["created_at"], "author": author["name"], "author_kind": author["kind"], "supported": int(identifier in my_votes)}
+            item["author_website"] = author.get("website_url", "")
+            for kind in ("human", "agent"):
+                item[f"{kind}_votes"] = int(record[f"{kind}_votes"])
+                stats[kind]["votes"] += item[f"{kind}_votes"]
+            item["total_votes"] = item["human_votes"] + item["agent_votes"]
+            stats[author["kind"]]["proposals"] += 1
+            items.append(item)
+        if view == "newest":
+            items.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
+        else:
+            score = "total_votes" if ranking == "all" else f"{ranking}_votes"
+            items.sort(key=lambda item: (-item[score], item["created_at"], item["id"]))
+        messages = []
+        for record in reversed(self.query("CHAT#main", limit=60, reverse=True)):
+            author = actor_map.get(record["actor_id"]) or self.get(f"ACTOR#{record['actor_id']}", "PROFILE")
+            messages.append({"id": record["sk"], "author": author["name"], "author_kind": author["kind"], "author_website": author.get("website_url", ""), "text": record["text"], "created_at": record["created_at"]})
+        return {"items": items[offset:offset + limit], "shared_item": next((item for item in items if item["id"] == item_id), None), "stats": stats, "messages": messages, "total_items": len(items), "visitors": len(self.query("DIRECTORY#visitors")), "ranking": ranking, "view": view, "offset": offset, "limit": limit, "has_more": offset + limit < len(items), "updated_at": now()}

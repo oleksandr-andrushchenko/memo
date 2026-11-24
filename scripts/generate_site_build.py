@@ -1,0 +1,34 @@
+"""Package only tracked browser assets; never copy local config or runtime data."""
+
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "shared"))
+
+from app_config import create_store, load_config
+from memo.presentation import render_html
+
+
+def build(output=None, *, store=None, snapshot=None, settings=None):
+    output = Path(output) if output else ROOT / ".site-build"
+    output.mkdir(parents=True, exist_ok=True)
+    # Only manage files owned by this generator; no unrelated recursive deletions.
+    template = (ROOT / "web-lambda/index.html").read_text()
+    settings = settings or load_config()
+    if snapshot is None:
+        store = store if store is not None else create_store(settings)
+        snapshot = store.snapshot(ranking="all", view="top", limit=10)
+        snapshot["auth"] = {"google_enabled": settings.get("auth_provider") == "cognito" and settings.get("google_enabled", False), "local_email": settings.get("auth_provider") == "local", "development_login": settings.get("app_stage") in ("local", "dev", "test")}
+    site = settings["site"]
+    if "app_stage" in settings:
+        site = {**site, "mode": settings["app_stage"]}
+    (output / "index.html").write_text(render_html(template, site, snapshot))
+    for filename in ("styles.css", "scripts.js", "share.mjs", "feed.mjs", "auth.mjs", "forms.mjs", "favicon.svg"):
+        shutil.copy2(ROOT / "static" / filename, output / filename)
+    return output
+
+
+if __name__ == "__main__":
+    print(f"Site assets: {build()}")

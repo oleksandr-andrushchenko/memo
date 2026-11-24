@@ -1,0 +1,25 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: DNS-validated CloudFront certificate; deploy in us-east-1
+Parameters:
+  Project: {Type: String}
+  Owner: {Type: String}
+  Stage: {Type: String, AllowedValues: [dev, test, prod]}
+  DomainName: {Type: String}
+  HostedZoneId: {Type: String}
+Resources:
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Ref DomainName
+          HostedZoneId: !Ref HostedZoneId
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: Stage, Value: !Ref Stage}
+Outputs:
+  CertificateArn: {Value: !Ref Certificate}

@@ -1,0 +1,69 @@
+"""API Gateway HTTP API v2 adapter for the same request handler used locally."""
+
+import base64
+import io
+import json
+import logging
+from email.message import Message
+from types import SimpleNamespace
+
+from app_config import config, create_store
+from memo.server import Handler
+from memo.store import Problem
+from memo.auth import Auth, SESSION_SECONDS
+
+_store = None
+
+
+class LambdaRequest(Handler):
+    def __init__(self, event, store, settings):
+        self.command = event["requestContext"]["http"]["method"]
+        self.path = event.get("rawPath", "/")
+        if event.get("rawQueryString"):
+            self.path += "?" + event["rawQueryString"]
+        self.headers = Message()
+        for key, value in event.get("headers", {}).items():
+            self.headers[key] = value
+        if event.get("cookies"):
+            self.headers["Cookie"] = "; ".join(event["cookies"])
+        raw = event.get("body") or ""
+        body = base64.b64decode(raw) if event.get("isBase64Encoded") else raw.encode()
+        if "Content-Length" in self.headers:
+            del self.headers["Content-Length"]
+        self.headers["Content-Length"] = str(len(body))
+        self.rfile = io.BytesIO(body)
+        host = self.headers.get("Host", "")
+        self.server = SimpleNamespace(store=store, config={**settings["site"], "mode": settings["app_stage"]}, allowed_hosts={host}, allowed_origin=settings["allowed_origin"], secure_cookies=True)
+        self.server.auth = Auth(store, settings)
+
+    def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
+        self.result = {"statusCode": status, "headers": {"Content-Type": content_type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"}, "body": json.dumps(body), "isBase64Encoded": False}
+        self.result["cookies"] = list(cookies or [])
+        if cookie is not None:
+            self.result["cookies"].append(self.cookie("memo_session", cookie, SESSION_SECONDS if cookie else 0))
+        if status == 429:
+            self.result["headers"]["Retry-After"] = "60"
+
+    def redirect(self, location, cookies):
+        self.result = {"statusCode": 303, "headers": {"Location": location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}, "cookies": cookies, "body": ""}
+
+
+def handle_event(event, store, settings):
+    request = LambdaRequest(event, store, settings)
+    try:
+        if not event.get("rawPath", "").startswith("/api/"):
+            raise Problem("Not found.", 404)
+        request.dispatch()
+    except Problem as error:
+        request.respond(error.status, {"error": str(error)})
+    except Exception as error:
+        logging.error("API request failed (%s)", type(error).__name__)
+        request.respond(503, {"error": "The service is temporarily unavailable. Please retry."})
+    return request.result
+
+
+def handler(event, context):
+    global _store
+    if _store is None:
+        _store = create_store(config)
+    return handle_event(event, _store, config)

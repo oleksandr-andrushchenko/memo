@@ -1,0 +1,264 @@
+"""Production tools are tested with in-memory AWS responses, never real accounts."""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import production_config as config
+from aws import Deployment, fetch_initial_snapshot
+from production_lock import run_locked, production_lock
+from utils import load_template
+from worktree_production import link_production_env
+from create_worktree import copy_configuration, rewrite_env, SetupError, port_value
+
+
+class ProductionToolingTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / ".env.prod"
+        self.values = {"AWS_STACK": "memo-prod", "AWS_PROJECT": "example-profile", "AWS_REGION": "us-west-2", "AWS_OWNER": "Example owner", "APP_STAGE": "prod", "APP_ENV": "prod", "DOMAIN_NAME": "memo.example.test", "HOSTED_ZONE_ID": "ZEXAMPLE", "GOOGLE_CREDENTIALS_SECRET_ARN": "", "API_LAMBDA_CODE_TIMESTAMP": "0123456789abcdef"}
+        self.path.write_text("".join(f"{key}={value}\n" for key, value in self.values.items()))
+        self.records = {}
+        self.calls = []
+
+    def reader(self, bootstrap, service, operation, *args, payload=None):
+        self.calls.append((service, operation, args, payload))
+        self.assertEqual(service, "ssm")
+        if operation == "get-parameters":
+            return {
+                "Parameters": [{"Name": name, "Value": self.records[name], "Type": "String"} for name in payload["Names"] if name in self.records],
+                "InvalidParameters": [name for name in payload["Names"] if name not in self.records],
+            }
+        if operation == "put-parameter":
+            self.assertFalse(payload["Overwrite"])
+            if payload["Name"] in self.records:
+                raise config.StoreError(service, operation, "ParameterAlreadyExists")
+            self.records[payload["Name"]] = payload["Value"]
+            return {}
+        if operation == "get-parameter":
+            return {"Parameter": {"Value": self.records[args[1]], "Type": "String"}}
+        raise AssertionError(operation)
+
+    def migrate(self, apply=False):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            config.migrate(self.path, "/memo/prod/", "memo/prod/", apply, self.reader)
+        return output.getvalue()
+
+    def test_migration_review_is_read_only_and_does_not_print_values(self):
+        before = self.path.read_bytes()
+        output = self.migrate()
+        self.assertFalse(self.calls)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertNotIn(self.values["DOMAIN_NAME"], output)
+        actions = [json.loads(line)["output"]["action"] for line in output.splitlines()]
+        self.assertIn("skip empty", actions)
+
+    def test_apply_verifies_records_and_preserves_symlink_generated_version_and_permissions(self):
+        link = self.root / "worktree.env.prod"
+        link.symlink_to(self.path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            config.migrate(link, "/memo/prod/", "memo/prod/", True, self.reader)
+        self.assertTrue(link.is_symlink())
+        bootstrap = config.bootstrap_values(link)
+        self.assertEqual(bootstrap["API_LAMBDA_CODE_TIMESTAMP"], self.values["API_LAMBDA_CODE_TIMESTAMP"])
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("DOMAIN_NAME", bootstrap)
+        settings, credentials = config.cloud_values(bootstrap, self.reader)
+        self.assertEqual(settings["DOMAIN_NAME"], self.values["DOMAIN_NAME"])
+        self.assertFalse(credentials)
+        self.assertNotIn("/memo/prod/GOOGLE_CREDENTIALS_SECRET_ARN", self.records)
+
+    def test_migration_reuses_matching_records_and_refuses_conflicting_values(self):
+        self.records["/memo/prod/DOMAIN_NAME"] = "different.example.test"
+        before = self.path.read_bytes()
+        with self.assertRaises(config.ConfigurationError), contextlib.redirect_stdout(io.StringIO()):
+            self.migrate(True)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.records["/memo/prod/DOMAIN_NAME"] = self.values["DOMAIN_NAME"]
+        self.migrate(True)
+        self.assertEqual(config.bootstrap_values(self.path)["PROD_CONFIG_PREFIX"], "/memo/prod/")
+
+    def test_unknown_keys_duplicate_keys_and_incomplete_store_reads_fail_closed(self):
+        with self.path.open("a") as stream:
+            stream.write("UNKNOWN_CREDENTIAL=private\n")
+        with self.assertRaises(config.ConfigurationError):
+            self.migrate()
+        self.path.write_text("AWS_STACK=one\nAWS_STACK=two\n")
+        with self.assertRaises(config.ConfigurationError):
+            config.read_env(self.path)
+        bootstrap = {"PROD_CONFIG_PREFIX": "/memo/prod/", "PROD_SECRETS_PREFIX": "memo/prod/"}
+        with self.assertRaises(config.ConfigurationError):
+            config.cloud_values(bootstrap, lambda *args, **kwargs: {"Parameters": [], "InvalidParameters": []})
+
+    def test_deployment_resolves_current_cloud_values_without_using_local_environment(self):
+        self.migrate(True)
+        bootstrap = config.bootstrap_values(self.path)
+        with patch("aws.cloud_values", side_effect=lambda values: config.cloud_values(values, self.reader)), patch.dict(os.environ, {"DOMAIN_NAME": "local.example.test"}):
+            first = Deployment(self.path, dry_run=True)
+            self.records["/memo/prod/DOMAIN_NAME"] = "updated.example.test"
+            second = Deployment(self.path, dry_run=True)
+        self.assertEqual(first.settings["DOMAIN_NAME"], "memo.example.test")
+        self.assertEqual(second.settings["DOMAIN_NAME"], "updated.example.test")
+        self.assertEqual(config.bootstrap_values(self.path), bootstrap)
+
+    def test_scoped_cache_invalidation_and_atomic_build_version_update(self):
+        link = self.root / "linked.env.prod"
+        link.symlink_to(self.path)
+        deployment = Deployment(link)
+        deployment.invalidation_paths = ["/", "/index.html", "/scripts.js"]
+        with patch.object(deployment, "output", return_value="distribution"), patch.object(deployment, "run") as run:
+            deployment.execute("invalidate")
+            self.assertEqual(run.call_args.args[0][-3:], deployment.invalidation_paths)
+        with patch("aws.ROOT", self.root), patch.object(deployment, "output", return_value="bucket"), patch.object(deployment, "run"):
+            (self.root / ".code-build").mkdir()
+            (self.root / ".code-build/api-version").write_text("fedcba9876543210\n")
+            deployment.execute("upload-code")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(config.read_env(link)["API_LAMBDA_CODE_TIMESTAMP"], "fedcba9876543210")
+
+    def test_production_scripts_resolve_stack_resources_and_clear_local_credentials(self):
+        outputs = {"DynamoDBTableName": "memo-prod-app", "CognitoUserPoolId": "pool", "CognitoClientId": "client"}
+        def reader(bootstrap, service, operation, *args, payload=None):
+            self.assertEqual((service, operation), ("cloudformation", "describe-stacks"))
+            return {"Stacks": [{"Outputs": [{"OutputKey": key, "OutputValue": value} for key, value in outputs.items()]}]}
+        environment = config.script_environment(self.values, {"PATH": "/usr/bin", "STORAGE_BACKEND": "sqlite", "DYNAMODB_ENDPOINT": "http://localhost:8000", "MEMO_DB": "private.sqlite3", "AWS_SECRET_ACCESS_KEY": "local-dummy"}, reader)
+        self.assertEqual(environment["STORAGE_BACKEND"], "dynamodb")
+        self.assertEqual(environment["DYNAMODB_TABLE"], "memo-prod-app")
+        self.assertEqual(environment["AUTH_PROVIDER"], "cognito")
+        self.assertEqual(environment["PATH"], "/usr/bin")
+        for name in ("MEMO_DB", "DYNAMODB_ENDPOINT", "AWS_SECRET_ACCESS_KEY"):
+            self.assertNotIn(name, environment)
+        with self.assertRaises(config.ConfigurationError):
+            config.script_environment(self.values, {}, lambda *args, **kwargs: {"Stacks": []})
+
+    def test_site_upload_captures_production_results_before_upload_and_stops_on_failure(self):
+        deployment = Deployment(self.path)
+        site = {"title": "Production question", "purpose": "A public discussion", "party_a": "A", "party_b": "B"}
+        snapshot = {"view": "top", "ranking": "all", "offset": 0, "limit": 10, "items": [], "config": site}
+        with patch.object(deployment, "output", side_effect=lambda stack, key: "https://memo.example.test/" if key == "SiteURL" else "bucket"), patch("aws.fetch_initial_snapshot", return_value=snapshot) as fetch, patch("generate_site_build.build") as build, patch.object(deployment, "run") as upload:
+            deployment.execute("upload-site")
+            fetch.assert_called_once_with("https://memo.example.test/")
+            self.assertEqual(build.call_args.kwargs["snapshot"], snapshot)
+            self.assertEqual(build.call_args.kwargs["settings"], {"site": site})
+            self.assertTrue(upload.called)
+        with patch.object(deployment, "output", return_value="https://memo.example.test/"), patch("aws.fetch_initial_snapshot", side_effect=ValueError("Unavailable")), patch.object(deployment, "run") as upload:
+            with self.assertRaises(ValueError):
+                deployment.execute("upload-site")
+            upload.assert_not_called()
+
+    def test_snapshot_fetch_is_public_https_bounded_and_validated(self):
+        snapshot = {"view": "top", "ranking": "all", "offset": 0, "limit": 10, "items": [], "config": {}}
+        with patch("aws.urllib.request.urlopen", return_value=io.BytesIO(json.dumps(snapshot).encode())) as fetch:
+            self.assertEqual(fetch_initial_snapshot("https://memo.example.test/"), snapshot)
+            self.assertEqual(fetch.call_args.args[0], "https://memo.example.test/api/state?ranking=all&view=top&offset=0&limit=10")
+        for payload in (b"invalid JSON", b"x" * 1_000_001, b'{"view":"newest"}'):
+            with patch("aws.urllib.request.urlopen", return_value=io.BytesIO(payload)), self.assertRaises(ValueError):
+                fetch_initial_snapshot("https://memo.example.test/")
+        with patch("aws.urllib.request.urlopen") as fetch:
+            for url in ("http://memo.example.test", "https://user:password@memo.example.test", "https://memo.example.test?secret=value"):
+                with self.assertRaises(ValueError):
+                    fetch_initial_snapshot(url)
+            fetch.assert_not_called()
+
+    def test_lock_resolves_shared_file_and_propagates_child_failure(self):
+        link = self.root / "linked.env.prod"
+        link.symlink_to(self.path)
+        process = SimpleNamespace(pid=123, wait=lambda: 7)
+        with patch("production_lock.subprocess.Popen", return_value=process) as spawn, patch("production_lock.fcntl.flock") as flock, contextlib.redirect_stdout(io.StringIO()):
+            result = run_locked(link, ["make", "deploy"])
+        self.assertEqual(result, 7)
+        self.assertEqual(spawn.call_args.kwargs["env"]["PROD_ENV_FILE"], str(self.path))
+        self.assertEqual(spawn.call_args.kwargs["env"]["PRODUCTION_LOCK_HELD"], "1")
+        flock.assert_called_once()
+
+    def test_worktree_config_is_private_local_and_has_independent_test_ports(self):
+        source, target = self.root / "main", self.root / "feature"
+        for path in (source, target):
+            (path / "shared").mkdir(parents=True)
+        (source / ".env").write_text("PROJECT_NAME=memo\nAUTH_PROVIDER=cognito\nGOOGLE_SIGN_IN_ENABLED=true\nAPP_STAGE=prod\n")
+        (source / ".env.test").write_text("PROJECT_NAME=memo-tests\n")
+        (source / "shared/data.json").write_text('{"question":"A local question?"}')
+        ports = {".env": {"WEB_LAMBDA_PORT": 5310, "API_LAMBDA_PORT": 5311, "DYNAMODB_PORT": 5312}, ".env.test": {"WEB_LAMBDA_PORT": 6310, "API_LAMBDA_PORT": 6311, "DYNAMODB_PORT": 6312}}
+        with patch("create_worktree.git", return_value=""):
+            copy_configuration(source, target, "memo-feature", ports)
+        local = config.read_env(target / ".env")
+        self.assertEqual(local["AUTH_PROVIDER"], "local")
+        self.assertEqual(local["GOOGLE_SIGN_IN_ENABLED"], "false")
+        self.assertEqual(local["APP_STAGE"], "local")
+        self.assertEqual(local["WEB_LAMBDA_PORT"], "5310")
+        self.assertEqual(config.read_env(target / ".env.test.local")["WEB_LAMBDA_PORT"], "6310")
+        self.assertEqual((target / ".env").stat().st_mode & 0o777, 0o600)
+        self.assertTrue((target / ".env.prod").is_symlink())
+        (target / ".env.prod").unlink()
+        (target / ".env.prod").write_text("Different private configuration")
+        with self.assertRaises(ValueError):
+            link_production_env(source, target)
+
+    def test_port_and_env_rewriting_preserves_unrelated_values(self):
+        for value in ("0", "65536", "bad", "5200; command"):
+            with self.assertRaises(SetupError):
+                port_value(value)
+        self.assertEqual(port_value("5300"), 5300)
+        self.assertEqual(rewrite_env("KEY=keep\nPORT=1\nPORT=2\n", {"PORT": 3}), "KEY=keep\nPORT=3\n")
+
+    def test_https_and_access_log_policy_match_the_ported_practices(self):
+        root = Path(__file__).resolve().parents[1]
+        resources = load_template(root / "cf.yml")["Resources"]
+        stage = resources["ApiStage"]["Properties"]
+        self.assertIn("ApiAccessLogGroup", stage["AccessLogSettings"]["DestinationArn"])
+        record = json.loads(stage["AccessLogSettings"]["Format"])
+        self.assertIn("requestId", record)
+        self.assertNotIn("queryString", record)
+        self.assertNotIn("authorization", record)
+        self.assertEqual(resources["ApiAccessLogGroup"]["Properties"]["RetentionInDays"], 14)
+        distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
+        self.assertEqual(distribution["DefaultCacheBehavior"]["ViewerProtocolPolicy"], "redirect-to-https")
+
+
+    def test_invalidation_requires_exact_explicit_paths_before_any_aws_call(self):
+        deployment = Deployment(self.path)
+        for paths in ([], ["/*"], ["/assets/*"], ["/assets/"], ["//other/path"], ["/a?b"], ["/a b"]):
+            deployment.invalidation_paths = paths
+            with self.subTest(paths=paths), patch.object(deployment, "output") as output:
+                with self.assertRaises(ValueError):
+                    deployment.execute("invalidate")
+                output.assert_not_called()
+
+    def test_large_application_templates_use_the_existing_code_bucket(self):
+        deployment = Deployment(self.path)
+        with patch.object(deployment, "output", return_value="existing-bucket"), patch.object(deployment, "run") as run:
+            deployment.execute("deploy-infra")
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--s3-bucket") + 1], "existing-bucket")
+        self.assertEqual(command[command.index("--s3-prefix") + 1], "cloudformation")
+
+    def test_maintenance_resolves_under_lock_then_releases_before_exec(self):
+        import fcntl
+        def environment(bootstrap, inherited):
+            self.assertEqual(inherited["PRODUCTION_LOCK_HELD"], "1")
+            return {**inherited, "DYNAMODB_TABLE": "memo-prod"}
+        def execute(program, command, env):
+            self.assertNotIn("PRODUCTION_LOCK_HELD", env)
+            self.assertEqual(env["DYNAMODB_TABLE"], "memo-prod")
+            with (self.root / ".production-deploy.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.dict(os.environ, {}, clear=True), patch.object(config, "script_environment", side_effect=environment), patch.object(config.os, "execvpe", side_effect=execute) as execute_mock, contextlib.redirect_stdout(io.StringIO()):
+            config.main(["--env-file", str(self.path), "run", "--", "maintenance"])
+        execute_mock.assert_called_once()
+
+    def test_nested_matching_lock_does_not_reacquire_or_spawn_a_session(self):
+        inherited = {"PRODUCTION_LOCK_HELD": "1", "PROD_ENV_FILE": str(self.path.resolve())}
+        with patch.dict(os.environ, inherited, clear=True), patch("production_lock.fcntl.flock") as flock, patch("production_lock.subprocess.run", return_value=SimpleNamespace(returncode=4)) as run:
+            with production_lock(self.path) as environment:
+                self.assertEqual(environment["PROD_ENV_FILE"], str(self.path.resolve()))
+            self.assertEqual(run_locked(self.path, ["make", "deploy"]), 4)
+        flock.assert_not_called()
+        run.assert_called_once()

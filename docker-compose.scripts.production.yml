@@ -1,0 +1,18 @@
+services:
+  scripts-production:
+    profiles: [production]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile
+    entrypoint: [python3, /app/scripts/production_config.py, --env-file, "/production/${PROD_CONFIG_FILENAME:-.env.prod}", run, --]
+    environment:
+      HOME: /tmp/scripts-home
+      AWS_EC2_METADATA_DISABLED: 'true'
+    volumes:
+      - ./:/app
+      # Mount the directory so atomic bootstrap updates and the lock stay shared.
+      - type: bind
+        source: ${PROD_CONFIG_DIR:-.}
+        target: /production
+      - ${HOME}/.aws:/tmp/scripts-home/.aws:ro

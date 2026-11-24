@@ -1,0 +1,91 @@
+name: ${PROJECT_NAME:-memo}
+
+services:
+  web-lambda:
+    build:
+      context: .
+      dockerfile: web-lambda/Dockerfile
+    ports:
+      - "127.0.0.1:${WEB_LAMBDA_PORT:-5200}:5000"
+    depends_on:
+      api-lambda:
+        condition: service_healthy
+    volumes:
+      - ./web-lambda/index.html:/usr/share/nginx/html/index.html:ro
+      - ./static/styles.css:/usr/share/nginx/html/styles.css:ro
+      - ./static/scripts.js:/usr/share/nginx/html/scripts.js:ro
+      - ./static/share.mjs:/usr/share/nginx/html/share.mjs:ro
+      - ./static/feed.mjs:/usr/share/nginx/html/feed.mjs:ro
+      - ./static/auth.mjs:/usr/share/nginx/html/auth.mjs:ro
+      - ./static/forms.mjs:/usr/share/nginx/html/forms.mjs:ro
+      - ./static/favicon.svg:/usr/share/nginx/html/favicon.svg:ro
+
+  api-lambda:
+    build:
+      context: .
+      dockerfile: api-lambda/Dockerfile
+    ports:
+      - "127.0.0.1:${API_LAMBDA_PORT:-5201}:5000"
+    env_file: .env
+    environment:
+      APP_STAGE: local
+      APP_ENV: dev
+      AUTH_PROVIDER: ${AUTH_PROVIDER:-local}
+      EMAIL_FILES_DIR: /app/.emails
+      APP_HOST: 0.0.0.0
+      STORAGE_BACKEND: dynamodb
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      DYNAMODB_TABLE: app
+      AWS_REGION: ${AWS_REGION:-us-west-2}
+      AWS_ACCESS_KEY_ID: dummy
+      AWS_SECRET_ACCESS_KEY: dummy
+      AWS_SESSION_TOKEN: ""
+      AWS_EC2_METADATA_DISABLED: "true"
+      ALLOWED_HOSTS: localhost:5000,127.0.0.1:5000,api-lambda:5000,localhost:${WEB_LAMBDA_PORT:-5200},127.0.0.1:${WEB_LAMBDA_PORT:-5200},localhost:${API_LAMBDA_PORT:-5201},127.0.0.1:${API_LAMBDA_PORT:-5201}
+      ALLOWED_ORIGIN: http://localhost:${WEB_LAMBDA_PORT:-5200}
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - ./shared:/app/shared:ro
+      - ./api-lambda:/app/api-lambda:ro
+      - ./web-lambda/index.html:/app/web-lambda/index.html:ro
+      - ./.emails:/app/.emails
+
+  db-init:
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile
+    environment: &local-database
+      APP_STAGE: local
+      APP_ENV: dev
+      STORAGE_BACKEND: dynamodb
+      AWS_REGION: ${AWS_REGION:-us-west-2}
+      AWS_ACCESS_KEY_ID: dummy
+      AWS_SECRET_ACCESS_KEY: dummy
+      AWS_SESSION_TOKEN: ""
+      AWS_EC2_METADATA_DISABLED: "true"
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      DYNAMODB_TABLE: app
+    command: [python3, scripts/local_dynamodb.py, create]
+    depends_on:
+      - dynamodb
+    volumes:
+      - ./:/app:ro
+
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    user: root
+    ports:
+      - "127.0.0.1:${DYNAMODB_PORT:-5202}:8000"
+    command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data"
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+
+volumes:
+  dynamodb-data:

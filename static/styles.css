@@ -1,0 +1,136 @@
+/* Bootstrap provides component styles and utilities. Keep custom typography,
+   responsive geometry, and disclosure states here. */
+:root {
+  --font-display: "Jost", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bs-font-sans-serif: "Source Sans 3", system-ui, sans-serif;
+  --bs-font-monospace: var(--bs-font-sans-serif);
+}
+h1, h2, h3, h4, h5, h6,
+.h1, .h2, .h3, .h4, .h5, .h6 { font-family: var(--font-display); font-weight: 700; }
+/* Loading live results must not shift the centered introduction sideways. */
+html { scrollbar-gutter: stable; }
+button, a { touch-action: manipulation; }
+[hidden] { display: none !important; }
+.wrap { padding-inline: 32px; }
+.site-header { min-height: 64px; }
+.site-header .nav-link { font-size: 14px; }
+.site-header .nav-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 2px; }
+.api-docs { font-size: 14px; line-height: 1.6; }
+.api-docs pre { font-size: 12px; }
+.api-docs td code { overflow-wrap: anywhere; }
+.brand { font-family: var(--font-display); font-size: 22px; letter-spacing: -1px; }
+.brand-icon { place-items: center; width: 30px; height: 30px; font-size: 25px; letter-spacing: -2px; }
+.brand-dot { margin-left: -6px; }
+.account-label { max-width: 110px; }
+.intro { padding-block: 26px 8px; }
+.intro-heading { gap: 12px 20px; margin: 12px 0 8px; }
+.intro-heading h1 { flex: 1 1 320px; min-width: 0; }
+.eyebrow { gap: 14px; font-size: 12px; letter-spacing: .25px; }
+.status-label { font-size: 11px; font-weight: 500; }
+h1 { margin: 12px 0 8px; font-size: clamp(26px, 3.8vw, 36px); line-height: 1.2; letter-spacing: -1.1px; overflow-wrap: anywhere; }
+.intro-description { margin-bottom: 6px; max-width: 78ch; font-size: 16px; line-height: 1.55; }
+.intro-instruction { font-size: 14px; }
+.proposals-panel { scroll-margin-top: 16px; }
+.proposal-toolbar { gap: 14px; }
+.tabs { gap: 24px; }
+.tab { padding: 10px 0; font-size: 14px; }
+.list-hint { font-size: 12px; margin: 12px 0; }
+.item-card { grid-template-columns: minmax(48px, max-content) minmax(0, 1fr) 82px; gap: 16px; padding: 20px; scroll-margin-top: 18px; }
+.item-card:target { outline: 2px solid var(--bs-body-color); outline-offset: 2px; }
+.item-rank { padding-top: 3px; font-size: 22px; font-weight: 650; color: var(--bs-secondary-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.is-leading .item-rank { color: var(--bs-body-color); }
+.item-summary { list-style: none; cursor: pointer; }
+.item-summary::-webkit-details-marker { display: none; }
+.item-summary:hover .item-title { text-decoration: underline; }
+.item-summary:focus-visible { outline: 2px solid var(--bs-body-color); outline-offset: 4px; border-radius: 2px; }
+.item-title { font-size: 21px; line-height: 1.4; letter-spacing: -.2px; overflow-wrap: anywhere; }
+.vote-breakdown { gap: 14px; margin: 10px 0 0; font-size: 16px; }
+.item-meta { font-size: 14px; margin-top: 9px; }
+.item-share { font-size: 14px; padding: 3px 0; }
+.item-share:hover { text-decoration: underline; }
+.item-details { font-size: 16px; line-height: 1.6; margin-top: 10px; }
+.item-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.vote-button { gap: 4px; width: 82px; min-height: 0; padding: 0 4px; }
+.item-card:has(.item-content[open]) .vote-button { flex-direction: column; gap: 1px; padding-block: 8px; }
+.item-card:has(.item-content[open]) .vote-caption { display: block; }
+.vote-count { font-size: 25px; font-variant-numeric: tabular-nums; }
+.vote-caption { display: none; font-size: 12px; }
+.shared-label { font-size: 11px; color: var(--bs-body-color); letter-spacing: .5px; margin: 20px 0 10px; }
+.feed-loading { min-height: 68px; }
+.empty-state { border-style: dashed !important; padding: 35px 20px; font-size: 15px; line-height: 1.6; }
+.live-badge { gap: 5px; font-size: 11px; }
+.live-badge::before { content: ''; height: 5px; width: 5px; border-radius: 50%; background: currentColor; }
+.messages { height: 280px; padding: 18px; scrollbar-width: thin; overscroll-behavior: contain; }
+.message { grid-template-columns: 28px minmax(0, 1fr); gap: 10px; margin-bottom: 18px; }
+.avatar { place-items: center; width: 28px; height: 28px; font-size: 10px; }
+.message-author { font-size: 13px; overflow-wrap: anywhere; }
+.message time { font-size: 11px; }
+.message p { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-empty { font-size: 14px; padding: 35px 0; }
+.chat-form { padding: 14px; }
+.profile-button { font-size: 12px; padding: 5px 3px; max-width: 230px; }
+.stats-strip { grid-template-columns: repeat(4, 1fr); gap: 18px; padding: 2px 0 24px; }
+.stat { gap: 6px; }
+.stat strong { font-size: 26px; font-weight: 650; }
+.stat > span { font-size: 12px; color: var(--bs-secondary-color); line-height: 1.6; }
+.tiny-label { font-size: 10px; }
+.local-label { font-size: 11px; }
+.dialog-heading { margin-bottom:20px; }
+.dialog-heading .eyebrow { font-size:9px; }
+.dialog-description,.modal-body>p { font-size:12px; color:var(--bs-secondary-color); line-height:1.8; }
+.form-label { font-size: 12px; }
+form label span { font-size:10px; font-weight:400; color:var(--bs-secondary-color); }
+.form-note { font-size:10px; line-height:1.7; margin:13px 0 0; }
+.form-error { font-size:12px; line-height:1.6; margin:12px 0; }
+.form-error:empty { margin:16px 0; }
+.share-preview { overflow-wrap:anywhere; font-size:12px; line-height:1.7; }
+.share-grid { grid-template-columns:repeat(3,1fr); }
+.share-platform { padding:11px 6px; font-size:11px; }
+.share-platform .bi { font-size: 1rem; line-height: 1; }
+.copy-row input { font-size:11px; min-width:0; }
+.copy-row button { white-space:nowrap; font-size:11px; padding:10px 12px; }
+.toast { padding:14px 22px; max-width:calc(100vw - 32px); width:max-content; font-size:12px; z-index:1090; }
+.noscript { font-size:14px; }
+
+@media (max-width: 600px) {
+  .wrap { padding-inline: 16px; }
+  .site-header { min-height: 54px; }
+  .intro { padding-block: 20px 8px; }
+  .intro-description { font-size: 15px; }
+  .intro-instruction { font-size: 13px; }
+  .eyebrow { gap: 8px; font-size: 11px; }
+  .status-label { font-size: 10px; }
+  .proposal-toolbar { gap: 4px 12px; }
+  .tabs { gap: 19px; }
+  .tab { font-size: 13px; }
+  .list-hint { font-size: 11px; margin-block: 10px; }
+  .item-card { grid-template-columns: minmax(36px, max-content) minmax(0, 1fr) 64px; gap: 10px; padding: 15px 12px; }
+  .item-title { font-size: 18px; line-height: 1.4; }
+  .item-rank { font-size: 17px; }
+  .vote-button { width: 64px; }
+  .vote-count { font-size: 23px; }
+  .vote-caption { font-size: 11px; }
+  .vote-breakdown { font-size: 14px; gap: 4px 12px; margin-top: 8px; }
+  .item-meta { font-size: 12px; margin-top: 8px; }
+  .item-share { font-size: 12px; }
+  .item-details { font-size: 14px; }
+  .stats-strip { grid-template-columns: repeat(2, 1fr); }
+  .messages { height: 260px; padding: 14px; }
+}
+/* Center the memorandum until the user opens the chat. */
+.main-column { min-width: 0; max-width: 1000px; margin-inline: auto; }
+#chat-content { min-height: 0; }
+.chat-column .messages { flex: 1; height: auto; min-height: 0; }
+.chat-panel-heading .btn-close { font-size: 12px; }
+
+@media (min-width: 992px) {
+  .chat-column { display: none; width: 33.333333%; min-width: 0; position: sticky; top: 16px; padding-top: 26px; }
+  .chat-open .main-column { width: 66.666667%; max-width: none; margin-inline: 0; }
+  .chat-open .chat-column { display: block; }
+  .chat-column .chat-panel { height: min(720px, calc(100dvh - 112px)); min-height: 360px; }
+}
+
+@media (max-width: 991.98px) {
+  .chat-column { --bs-offcanvas-width: 100%; margin-top: 0; padding: 0; }
+  .chat-column .chat-panel { height: 100%; min-height: 0; border: 0; border-radius: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+}

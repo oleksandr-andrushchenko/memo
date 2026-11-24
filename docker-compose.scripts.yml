@@ -1,0 +1,23 @@
+services:
+  scripts:
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile
+    env_file: .env
+    environment:
+      APP_STAGE: local
+      APP_ENV: dev
+      STORAGE_BACKEND: dynamodb
+      AWS_REGION: ${AWS_REGION:-us-west-2}
+      AWS_ACCESS_KEY_ID: dummy
+      AWS_SECRET_ACCESS_KEY: dummy
+      AWS_SESSION_TOKEN: ""
+      AWS_EC2_METADATA_DISABLED: "true"
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      DYNAMODB_TABLE: app
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./:/app
+    command: [tail, -f, /dev/null]

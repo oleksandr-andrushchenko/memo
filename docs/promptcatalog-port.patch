@@ -1,0 +1,1014 @@
+diff --git a/.dockerignore b/.dockerignore
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -7,7 +7,7 @@
+ .emails
+ .env*
+ !.env.example
+-!.env.test
++!.env.test.example
+ __pycache__
+ **/__pycache__
+ *.pyc
+diff --git a/.env.test.example b/.env.test.example
+new file mode 100644
+--- /dev/null
++++ b/.env.test.example
+@@ -0,0 +1,5 @@
++PROJECT_NAME=memo-tests
++WEB_LAMBDA_PORT=6210
++API_LAMBDA_PORT=6211
++DYNAMODB_PORT=6212
++AWS_REGION=us-west-2
+diff --git a/.gitignore b/.gitignore
+--- a/.gitignore
++++ b/.gitignore
+@@ -47,7 +47,7 @@
+ .aws/
+ .env.*
+ !.env.example
+-!.env.test
++!.env.test.example
+ !.env.prod.example
+ .production-deploy.lock
+ .prod-bootstrap-*
+diff --git a/AGENTS.md b/AGENTS.md
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,29 +1,34 @@
+-# Repository Guidelines
++# Repository guidelines
+
+-## Project Structure & Module Organization
++## Layout
+
+-This workspace currently contains no application source, tests, assets, or build configuration. Establish the layout when adding the first implementation, and update this guide alongside it.
++- `shared/memo/` contains storage, authentication, presentation, and the common HTTP handler.
++- `api-lambda/` adapts that handler to API Gateway. `web-lambda/index.html` is the frontend template; `static/` holds browser code and styles.
++- `scripts/` contains builds, local databases, worktree setup, and production tooling. `tests/` contains native, browser, and isolated-service tests; supporting notes live in `docs/`.
++- Treat `.agents/`, `.codex/`, `.aws/`, and `.git/` as environment metadata.
+
+-- Place application code in `src/` and automated tests in `tests/` unless the chosen framework requires another layout.
+-- Keep static resources in `assets/` and supporting documentation in `docs/` when needed.
+-- Treat `.agents/`, `.codex/`, `.aws/`, and `.git/` as environment metadata; do not store application code there.
++## Implementation and verification
+
+-## Build, Test, and Development Commands
++- Follow `.editorconfig`. Prefer small modules, explicit imports, and existing primitives; avoid unnecessary dependencies.
++- Prefer Bootstrap components/utilities. Keep custom CSS for typography, responsive geometry, and disclosure behavior.
++- Keep initial item markup in `shared/memo/presentation.py` consistent with live rendering in `static/scripts.js`.
++- Run `make check` for native Python/JavaScript checks and `make tests` for functional changes. The latter uses dummy credentials and its own temporary DynamoDB stack. Run `make test-browser` for browser behavior changes.
++- External services must be mocked in Python tests. The test-only network guard permits loopback and declared Docker services; even swallowed external-call attempts fail the suite. Never disable the guard to make a test pass.
++- Add regression tests for behavior changes. Preserve user data and existing unrelated edits.
++- Review `git diff --check` and relevant diffs. Most application files may still be untracked; use a task-specific comparison against their starting contents when needed.
+
+-No build, test, or development commands are configured yet. When introducing a toolchain, document its installation requirements and exact commands in `README.md`. Include commands for running locally, building, testing, and checking formatting. Do not assume commands such as `npm test` or `make build` are available before their configuration exists.
++## Configuration and production tooling
+
+-## Coding Style & Naming Conventions
++- Never commit credentials, tokens, local configuration, or runtime data.
++- Keep local `.env`, `.env.test`, and `.env.test.local` ignored. Track generic `.env.example` and `.env.test.example`; never copy production values into tests.
++- Optional site settings belong in ignored `shared/data.json`, over `shared/data.default.json`.
++- Worktrees have independent local/test ports and share production configuration through a symlink. Use the existing worktree helper when asked to create one.
++- Hold the shared production lock during configuration resolution and deployment; maintenance jobs release it after capturing their environment snapshot and must not claim the released lock.
++- Never print raw provider exception details, request bodies, credentials, callback codes, or credential-bearing URLs. Log safe error types and return generic public failures.
++- CDN invalidation requires exact changed-file paths; never use `/*` or directory wildcards. Uploading/deploying does not authorize cache invalidation.
+
+-Follow the conventions of the language and framework introduced by the first implementation. Configure a formatter and linter early, and use them consistently. Prefer descriptive names, small modules, and explicit interfaces. Keep filename casing and indentation consistent within each language; avoid unrelated formatting changes.
++## Review and delivery
+
+-## Testing Guidelines
+-
+-No testing framework or coverage threshold is configured. Add automated tests with new behavior and regression tests for bug fixes. Use descriptive test names that identify the behavior and expected outcome. Document the test runner and any required fixtures or services when adding the first tests.
+-
+-## Commit & Pull Request Guidelines
+-
+-Git history is unavailable in this workspace, so no existing commit convention can be verified. Use concise, imperative commit subjects, such as `Add initial application structure`. Keep commits focused. Pull requests should explain the change, list validation performed, link relevant issues, and include screenshots for visible interface changes.
+-
+-## Security & Configuration
+-
+-Never commit credentials, tokens, or private configuration. Document required environment variables using placeholder values and keep local secrets outside tracked files.
++- Leave changes unstaged and uncommitted for review unless explicitly instructed otherwise.
++- Commits, pushes, merges, deployments, and publishing require explicit instructions for that action. Implementation requests and passing checks do not authorize them.
++- When commits are requested, use concise imperative subjects and keep each focused on a logical concern. Describe behavior, validation, and any material limitations in pull requests.
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -2,7 +2,7 @@
+ PYTHON ?= python3
+ LOCAL_ENV_FILE ?= .env
+ PROD_ENV_FILE ?= .env.prod
+-TEST_ENV_FILE := $(if $(wildcard .env.test.local),.env.test.local,.env.test)
++TEST_ENV_FILE := $(if $(wildcard .env.test.local),.env.test.local,$(if $(wildcard .env.test),.env.test,.env.test.example))
+ export TEST_ENV_FILE
+ PROJECT_NAME := $(or $(shell sed -n 's/^PROJECT_NAME=//p' $(LOCAL_ENV_FILE) 2>/dev/null),memo)
+ WEB_LAMBDA_PORT := $(or $(shell sed -n 's/^WEB_LAMBDA_PORT=//p' $(LOCAL_ENV_FILE) 2>/dev/null),5200)
+@@ -14,8 +14,8 @@
+ SCRIPTS_DC = $(LOCAL_DC) -f docker-compose.scripts.yml
+ TEST_DC = WEB_LAMBDA_PORT=$(TEST_WEB_LAMBDA_PORT) API_LAMBDA_PORT=$(TEST_API_LAMBDA_PORT) DYNAMODB_PORT=$(TEST_DYNAMODB_PORT) $(DC) --env-file $(TEST_ENV_FILE) -p $(PROJECT_NAME)-tests -f docker-compose.test.yml
+ AWS = $(PYTHON) scripts/aws.py --env-file "$(PROD_ENV_FILE)"
+-CDN_PATHS ?= /*
+-export PYTHONPATH := shared:api-lambda:scripts
++CDN_PATHS ?=
++export PYTHONPATH := shared:api-lambda:scripts:tests/support
+ PORT ?= 8000
+ DB ?= .local/memo.sqlite3
+ export MEMO_DB := $(DB)
+@@ -90,6 +90,8 @@
+ 	$(SCRIPTS_DC) exec -T scripts python3 scripts/local_dynamodb.py recreate
+
+ tests: ## Run pytest and JS checks in an isolated Docker Compose stack
++	@mkdir -p .tmp
++	@: > .tmp/test-external-calls.jsonl
+ 	@status=0; \
+ 	$(TEST_DC) up -d --build --remove-orphans || status=$$?; \
+ 	if [ $$status -eq 0 ]; then $(TEST_DC) exec -T tests python3 -m pytest -v /app/tests || status=$$?; fi; \
+@@ -99,7 +101,7 @@
+ 	exit $$status
+
+ test: ## Run fast native Python tests (DynamoDB/service checks need their dependencies)
+-	$(PYTHON) -m unittest discover -s tests -v
++	MEMO_TEST_NETWORK_GUARD=1 $(PYTHON) tests/run_native.py
+
+ check: test ## Run native tests and JavaScript checks
+ 	node --check --input-type=module < static/scripts.js
+@@ -160,7 +162,8 @@
+ deploy-site-files: ## Capture public production results, build static HTML, and upload it
+ 	$(AWS) upload-site
+
+-drop-cdn-cache: ## Invalidate this stack's CloudFront cache
++drop-cdn-cache: ## Invalidate exact files: CDN_PATHS="/ /index.html /styles.css"
++	@test -n "$(strip $(CDN_PATHS))" || { echo "Set CDN_PATHS to exact changed-file paths; wildcards are not allowed."; exit 1; }
+ 	$(AWS) invalidate --paths $(foreach path,$(CDN_PATHS),'$(path)')
+
+ .PHONY: deployment create-worktree
+@@ -175,6 +178,5 @@
+ 	$(MAKE) deploy-code-files
+ 	$(MAKE) deploy-infra
+ 	$(MAKE) deploy-site-files
+-	$(MAKE) drop-cdn-cache
+
+ endif # shared production lock
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -154,7 +154,8 @@
+
+ - `.env.example`: generic settings; tracked and safe to copy.
+ - `.env`: ignored local configuration, used by Compose.
+-- `.env.test`: tracked test ports; no production credentials.
++- `.env.test.example`: tracked synthetic test defaults. Optional `.env.test` and
++  `.env.test.local` overrides are ignored and local to each checkout.
+ - `.env.prod`: ignored AWS settings, read explicitly by deployment commands.
+ - `shared/data.default.json`: generic site copy and support defaults.
+ - `shared/data.json`: optional ignored overrides; create it with just the keys
+@@ -268,7 +269,13 @@
+ `make tests` uses `docker-compose.test.yml`, a separate project, dummy AWS
+ credentials, an in-memory DynamoDB service, the `app_test` table, and
+ `tests/site-config.json`. It never mounts the development database or `.env.prod`.
+-It stops the test stack on completion and preserves a failing exit status.
++It stops the test stack on completion and preserves a failing exit status. Test
++configuration resolves `.env.test.local`, then `.env.test`, then `.env.test.example`.
++Python test processes reject external network calls before DNS/connection; only
++loopback and declared local services are allowed. Docker services share
++`.tmp/test-external-calls.jsonl`, and even caught external-call attempts fail the
++suite. Mock providers at their transport boundaries. Browser smoke tests can
++fetch the public Bootstrap/font assets and are separate from this network guard.
+ Functional tests call running services through `API_TEST_BASE_URL` and
+ `WEB_TEST_BASE_URL`; fixture setup uses its own persistence client.
+
+@@ -277,6 +284,10 @@
+ validation, sharing, packaging, and explicit production-setting selection. The
+ DynamoDB contract tests use Moto; the service test uses actual DynamoDB Local.
+ Native checks skip those checks when their dependencies/services are unavailable.
++Pending actions expire after 15 minutes, contain only allowed action fields, and
++replay explicit desired states. If browser storage is blocked, same-page sign-in
++retains drafts in memory; a full OAuth redirect cannot preserve them in that mode.
++
+ Authentication checks cover confirmation, reset, expiry/revocation, browser/API
+ identity, OAuth binding/PKCE/replay, and one-time pending-action continuation.
+
+@@ -361,8 +372,9 @@
+ make deploy-code-files
+ make deploy-infra
+ make deploy-site-files
+-make drop-cdn-cache
+-# make deploy runs the sequence; make deploy-api-lambda updates the API.
++make drop-cdn-cache CDN_PATHS='/ /index.html /scripts.js' # Exact changed files only
++# make deploy uploads/deploys without invalidating caches; request invalidation separately.
++# make deploy-api-lambda updates the API.
+ ```
+
+ `make get-infra`, `make get-code-infra`, and `make get-cert-infra` show stack events.
+@@ -378,7 +390,8 @@
+
+ ## Shared project practices
+
+-Recent SysDesPro improvements are recorded in [docs/sysdespro-ports.md](docs/sysdespro-ports.md).
++Sibling adaptations are recorded in [SysDesPro ports](docs/sysdespro-ports.md) and
++[PromptCatalog ports](docs/promptcatalog-ports.md).
+ Use `make deployment`, `make create-worktree NAME=feature-name`, and scoped
+ `make drop-cdn-cache CDN_PATHS='/ /index.html'` alongside the existing commands.
+ See [production configuration](docs/production-configuration.md) for shared locking,
+diff --git a/api-lambda/handler.py b/api-lambda/handler.py
+--- a/api-lambda/handler.py
++++ b/api-lambda/handler.py
+@@ -56,8 +56,8 @@
+         request.dispatch()
+     except Problem as error:
+         request.respond(error.status, {"error": str(error)})
+-    except Exception:
+-        logging.exception("API request failed")
++    except Exception as error:
++        logging.error("API request failed (%s)", type(error).__name__)
+         request.respond(503, {"error": "The service is temporarily unavailable. Please retry."})
+     return request.result
+
+diff --git a/docker-compose.test.yml b/docker-compose.test.yml
+--- a/docker-compose.test.yml
++++ b/docker-compose.test.yml
+@@ -18,6 +18,9 @@
+     ports:
+       - "127.0.0.1:${API_LAMBDA_PORT:-6211}:5000"
+     environment: &test-database
++      MEMO_TEST_NETWORK_GUARD: "1"
++      TEST_EXTERNAL_CALL_LOG: /test-audit/external-calls.jsonl
++      PYTHONPATH: /app/shared:/app/api-lambda:/app/scripts:/test-support
+       APP_STAGE: local
+       APP_ENV: test
+       AUTH_PROVIDER: local
+@@ -42,6 +45,8 @@
+       retries: 30
+     volumes:
+       - ./tests/site-config.json:/app/shared/data.json:ro
++      - ./tests/support:/test-support:ro
++      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+   db-init:
+     build:
+@@ -53,6 +58,8 @@
+       - dynamodb
+     volumes:
+       - ./tests/site-config.json:/app/shared/data.json:ro
++      - ./tests/support:/test-support:ro
++      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+   tests:
+     build:
+@@ -60,7 +67,7 @@
+       dockerfile: tests/Dockerfile
+     environment:
+       <<: *test-database
+-      PYTHONPATH: /app/shared:/app/api-lambda
++      PYTHONPATH: /app/shared:/app/api-lambda:/app/scripts:/test-support
+       API_TEST_BASE_URL: http://api-lambda:5000
+       WEB_TEST_BASE_URL: http://web-lambda:5000
+       RUN_SERVICE_TESTS: "1"
+@@ -72,6 +79,8 @@
+     command: [tail, -f, /dev/null]
+     volumes:
+       - ./tests/site-config.json:/app/shared/data.json:ro
++      - ./tests/support:/test-support:ro
++      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+   dynamodb:
+     image: amazon/dynamodb-local:latest
+diff --git a/docs/production-configuration.md b/docs/production-configuration.md
+--- a/docs/production-configuration.md
++++ b/docs/production-configuration.md
+@@ -18,8 +18,14 @@
+ make drop-cdn-cache CDN_PATHS='/ /index.html /scripts.js /forms.mjs'
+ ```
+
+-The default remains `/*`; asset changes may require their own paths. HTTP API
++No paths are assumed: empty lists, wildcards, and directory paths are rejected.
++List each changed asset explicitly. Deployment and upload commands do not
++automatically invalidate caches. HTTP API
+ access logs have 14-day retention and omit request bodies, tokens and queries.
++
++Application CloudFormation deployments use the existing code bucket for template
++uploads, supporting templates beyond the inline size limit. The tooling does not
++create another template bucket.
+
+ ## Optional AWS configuration records
+
+@@ -65,7 +71,7 @@
+ The helper creates a feature branch from committed HEAD, reserves independent
+ local/test ports, writes private `.env` and `.env.test.local`, copies local site
+ configuration, and links the main `.env.prod`. Test commands prefer
+-`.env.test.local`. Worktree services force local auth and dummy AWS credentials.
++`.env.test.local`, then `.env.test`, then `.env.test.example`. Worktree services force local auth and dummy AWS credentials.
+ Uncommitted application changes stay in the original checkout. Use separate
+ browser profiles because localhost cookies are shared across ports.
+
+@@ -74,7 +80,10 @@
+ The separate production Compose service resolves configuration after startup,
+ then runs the supplied command with stack-owned DynamoDB/Cognito settings and
+ clears inherited local endpoints and dummy credentials. Configuration values are
+-not placed in Docker's configured environment. It requires host AWS credentials
++not placed in Docker's configured environment. It holds the common lock only
++while reading configuration and stack outputs, releases it before executing the
++job, and removes the inherited lock marker. Deployments still hold the lock
++throughout their recursive command sequence. It requires host AWS credentials
+ and read access to the stack outputs. Example of a read-only command:
+
+ ```sh
+diff --git a/docs/promptcatalog-ports.md b/docs/promptcatalog-ports.md
+new file mode 100644
+--- /dev/null
++++ b/docs/promptcatalog-ports.md
+@@ -0,0 +1,65 @@
++# PromptCatalog ports: October 22–November 22, 2026
++
++Reviewed 209 commits in `../promptcatalog-2` for the preceding month,
++through `851fc6d` (November 22). The source checkout was read only. Changes were
++adapted to Memo's static frontend, shared HTTP/Lambda handler, confirmed accounts,
++DynamoDB/SQLite storage, and existing Bootstrap interface. No catalog domain
++models or additional third-party integrations were introduced.
++
++## Ported
++
++| Source changes | Memo adaptation |
++| --- | --- |
++| `0ba3022` — explicit delivery and scoped invalidation | Removed wildcard defaults; reject empty paths, wildcards, and directories before AWS calls. `make deploy` no longer invalidates automatically; invalidation is a separate explicit command. |
++| `107bd6c` — large CloudFormation templates | Application-stack deployment supplies the existing code bucket and a `cloudformation` prefix for template uploads. |
++| `f3fc812` — maintenance lock lifetime | Resolve maintenance configuration under the shared lock, release before exec, and clear the lock marker. Matching nested deployment commands reuse the inherited lock. Migration/relocation still hold the common lock. |
++| `acb9a84`, `9591737`, `1f1b1b7` — checkout-local test configuration | Added tracked synthetic `.env.test.example`; existing local `.env.test` files remain untouched and become ignored. Make/worktree tools use local overrides with an example fallback. Test images no longer copy checkout-local test configuration. |
++| `347c658` — mocked external-service enforcement | Added a test-only DNS/socket guard to native tests and isolated Docker Python services. Only loopback and named test services are allowed. Attempt records are retained even if application code catches the exception; a recorded attempt fails the suite. |
++| `670320d`, `a90f0d0` — bounded guest-action continuation and draft preservation | Pending actions expire after 15 minutes and validate required field types. Blocked storage falls back to an in-memory draft for same-page sign-in. Votes retain explicit desired states, including withdrawal. No credentials are saved. |
++| `a4dfb2c` — asynchronous form lifecycle | Await error callbacks before enabling retry; propagate errors when no callback is configured, while always restoring controls and busy state. Existing duplicate-submit/native-validation behavior is preserved. |
++| `8447ee2`, `4ec2b06` — safe failures and credential-free diagnostics | Validate OAuth token-response shape, fail safely after claiming the one-time handoff, and log internal error types without raw provider exception messages/tracebacks. HTTP and Lambda share this behavior. |
++
++The guest-action adaptation uses Memo's existing tab-local continuation rather
++than introducing the sibling's server-side continuation/welcome workflow. In-memory
++drafts cannot survive a full OAuth navigation if browser storage is unavailable.
++
++## Already implemented or covered by Memo's architecture
++
++- `0527f13`: `cf.yml` already enables DynamoDB TTL on `expires_at`, and Memo writes epoch seconds and checks expiry on reads.
++- `37e4a05`: Memo does not decode or validate ID tokens. Cognito `get_user` verifies the access token and confirmed identity, so the sibling's JWT `at_hash` patch does not apply.
++- `851fc6d`: authentication returns only to a fixed ASCII URL plus a validated hexadecimal item fragment. Arbitrary Unicode return URLs are not accepted.
++- `8447ee2`, `3b8c71d`: malformed JSON/object types, bounded bodies, generic errors, common HTTP/Lambda endpoint contracts, provider mocks, and an isolated `app_test` table already exist.
++- `064e123`, `2ef6f5d`, `c4ee659`: individual production-only configuration records, memory-only credential handling, shared production bootstrap, and explicit resource ownership already exist.
++- `f833105`, `72fd554`: CloudFront already redirects HTTP to HTTPS; asset/ZIP builders already use explicit allowlists and exclude secrets and runtime files.
++- `9df4561`, `7f36d48`, `9438237`, `772ce9d`: large-breakpoint navigation, compact responsive layouts, accessible controls, and Bootstrap-first styling were already applied. The user's Jost/Source Sans 3 typography and compact expandable items are retained.
++- `0018485`: storage timestamps and counters already use UTC. No local-time import/report subsystem exists.
++- `ebed94d`: Memo has no SES-sending maintenance job; production identity emails are owned by Cognito. Local development emails remain synthetic files.
++
++## Excluded from this port
++
++Prompt/category/tag enrichment and SEO backfills, source importers, media grids and
++viewers, creator profiles, bookmarks, affiliate wallets, connected publishers,
++private messaging, notification inboxes, engagement telemetry, promotional footer
++badges, extra social identity providers, and account-erasure/provider callbacks
++would add product flows, external dependencies, or data models Memo does not
++currently have. They were not treated as generic fixes. No speculative replacement
++of voting, chat, or authentication was attempted.
++
++## Review and validation
++
++The source tree already contained extensive uncommitted/untracked implementation.
++`docs/promptcatalog-port.patch` compares this port against a source snapshot taken
++immediately before porting, so it separates these changes from the earlier UI and
++application work. Nothing is staged or committed. No production deployment,
++configuration migration, cache invalidation, email delivery, or source-repository
++mutation was performed.
++
++- `make check`: 148 native Python tests ran (15 dependency/service skips); JavaScript tests and syntax checks passed.
++- `make tests`: 148 Python tests, 113 subtests, and 21 JavaScript tests passed in the isolated Docker stack. No external-call attempts were recorded; test containers were removed afterward.
++- Browser smoke suite: desktop/mobile layout, proposals, confirmation/sign-in, pending-action continuation, voting/withdrawal, sharing, profile, and chat passed.
++- `make validate-infra`: all three CloudFormation templates parsed; local DynamoDB schema matched. This is offline validation, not an AWS provisioning check.
++- `git diff --check`, Python compilation, and reverse-application checks of the review patch passed.
++
++The source acquired uncommitted topic-prefix search changes during review. Those
++were inspected, remained untouched, and are catalog-specific; they are not part
++of the Memo port. Production services and migrations were not exercised.
+diff --git a/scripts/aws.py b/scripts/aws.py
+--- a/scripts/aws.py
++++ b/scripts/aws.py
+@@ -56,6 +56,17 @@
+     return settings
+
+
++def validate_invalidation_paths(paths):
++    if not paths:
++        raise ValueError("List the exact changed paths with --paths; no cache invalidation runs by default")
++    for path in paths:
++        if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
++                or any(char.isspace() or ord(char) < 32 for char in path)
++                or any(char in path for char in ("*", "?", "#", "\\"))
++                or (path != "/" and path.endswith("/"))):
++            raise ValueError("Invalidation requires exact file paths (or /); wildcards and directories are not allowed")
++
++
+ class Deployment:
+     def __init__(self, env_file, dry_run=False):
+         self.path = Path(env_file).resolve()
+@@ -70,7 +81,7 @@
+             config, _ = cloud_values(bootstrap)
+             self.settings = {**config, **bootstrap}
+         self.dry_run = dry_run
+-        self.invalidation_paths = ["/*"]
++        self.invalidation_paths = []
+         required = ("AWS_STACK", "AWS_PROJECT", "AWS_REGION", "AWS_OWNER", "APP_STAGE")
+         missing = [key for key in required if not self.settings.get(key)]
+         if missing:
+@@ -93,9 +104,10 @@
+             raise ValueError(f"Stack {stack} has no {key} output")
+         return value
+
+-    def deploy(self, template, stack, extra=(), region=None):
++    def deploy(self, template, stack, extra=(), region=None, template_bucket=None):
+         settings = self.settings
+-        self.run(["cloudformation", "deploy", "--template-file", str(ROOT / template), "--stack-name", stack, "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset", "--parameter-overrides", f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}", *extra, "--tags", f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}"], region=region)
++        upload = ["--s3-bucket", template_bucket, "--s3-prefix", "cloudformation"] if template_bucket else []
++        self.run(["cloudformation", "deploy", "--template-file", str(ROOT / template), "--stack-name", stack, *upload, "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset", "--parameter-overrides", f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}", *extra, "--tags", f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}"], region=region)
+
+     def require_domain(self):
+         if not self.settings.get("DOMAIN_NAME") or not self.settings.get("HOSTED_ZONE_ID"):
+@@ -132,7 +144,7 @@
+                 raise ValueError("Run make deploy-code-files first to upload a versioned Lambda ZIP")
+             certificate = self.output(self.stack + "-cert", "CertificateArn", "us-east-1")
+             bucket = self.output(self.stack + "-code", "CodeBucketName")
+-            return self.deploy("cf.yml", self.stack, [f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}", f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"])
++            return self.deploy("cf.yml", self.stack, [f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}", f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
+         if action == "upload-site":
+             bucket = self.output(self.stack, "SiteBucketName")
+             if not self.dry_run:
+@@ -144,6 +156,7 @@
+                 self.run(["s3", "cp", str(ROOT / ".site-build" / filename), f"s3://{bucket}/{filename}", "--content-type", "text/javascript", "--cache-control", "public,max-age=300"])
+             return self.run(["s3", "cp", str(ROOT / ".site-build/index.html"), f"s3://{bucket}/index.html", "--content-type", "text/html; charset=utf-8", "--cache-control", "no-cache"])
+         if action == "invalidate":
++            validate_invalidation_paths(self.invalidation_paths)
+             distribution = self.output(self.stack, "DistributionId")
+             return self.run(["cloudfront", "create-invalidation", "--distribution-id", distribution, "--paths", *self.invalidation_paths])
+         raise ValueError(f"Unknown operation: {action}")
+@@ -153,7 +166,7 @@
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--env-file", default=".env.prod")
+     parser.add_argument("--dry-run", action="store_true")
+-    parser.add_argument("--paths", nargs="+", default=["/*"], help="Explicit CloudFront invalidation paths")
++    parser.add_argument("--paths", nargs="+", default=[], help="Exact changed-file paths; wildcards are not allowed")
+     parser.add_argument("action", choices=("login", "deploy-cert", "get-cert", "deploy-code", "get-code", "upload-code", "deploy-infra", "get-infra", "upload-site", "invalidate"))
+     args = parser.parse_args()
+     try:
+@@ -161,9 +174,9 @@
+         if args.action == "login":
+             identity = bootstrap_values(args.env_file)
+             return subprocess.run(["aws", "login", "--profile", identity["AWS_PROJECT"], "--region", identity["AWS_REGION"], "--no-cli-pager"], check=True)
++        if args.action == "invalidate":
++            validate_invalidation_paths(args.paths)
+         deployment = Deployment(args.env_file, args.dry_run)
+-        if any(not path.startswith("/") or any(char.isspace() for char in path) for path in args.paths):
+-            raise ValueError("Invalidation paths must start with / and contain no whitespace")
+         deployment.invalidation_paths = args.paths
+         deployment.execute(args.action)
+     except (ValueError, FileNotFoundError) as error:
+diff --git a/scripts/create_worktree.py b/scripts/create_worktree.py
+--- a/scripts/create_worktree.py
++++ b/scripts/create_worktree.py
+@@ -92,7 +92,7 @@
+
+
+ def test_settings_file(root):
+-    return '.env.test.local' if (root / '.env.test.local').is_file() else '.env.test'
++    return next((name for name in ('.env.test.local', '.env.test') if (root / name).is_file()), '.env.test.example')
+
+
+ def assigned_ports(roots):
+diff --git a/scripts/production_config.py b/scripts/production_config.py
+--- a/scripts/production_config.py
++++ b/scripts/production_config.py
+@@ -316,26 +316,21 @@
+     args = parser.parse_args(argv)
+     try:
+         if args.mode in ('migrate', 'relocate'):
+-            # Take the same host-mounted lock as deployments, including dry runs.
+-            from production_lock import run_locked
+-            if os.environ.get('PRODUCTION_LOCK_HELD') != '1':
+-                command = [sys.executable, str(Path(__file__).resolve()), '--env-file', args.env_file,
+-                           args.mode, '--parameter-prefix', args.parameter_prefix, '--secret-prefix', args.secret_prefix]
+-                if args.apply:
+-                    command.append('--apply')
+-                return run_locked(args.env_file, command, load_config=False)
+-            operation = migrate if args.mode == 'migrate' else relocate
+-            operation(args.env_file, args.parameter_prefix, args.secret_prefix, args.apply)
++            from production_lock import production_lock
++            with production_lock(args.env_file):
++                operation = migrate if args.mode == 'migrate' else relocate
++                operation(args.env_file, args.parameter_prefix, args.secret_prefix, args.apply)
+             return 0
+         command = args.command[1:] if args.command[:1] == ['--'] else args.command
+         if not command:
+             raise ConfigurationError('A production script command is required')
+-        if os.environ.get('PRODUCTION_LOCK_HELD') != '1':
+-            from production_lock import run_locked
+-            return run_locked(args.env_file, [sys.executable, str(Path(__file__).resolve()),
+-                              '--env-file', args.env_file, 'run', '--', *command], load_config=False)
+-        bootstrap = bootstrap_values(args.env_file)
+-        environment = script_environment(bootstrap, os.environ)
++        from production_lock import production_lock
++        with production_lock(args.env_file) as inherited:
++            bootstrap = bootstrap_values(args.env_file)
++            environment = script_environment(bootstrap, inherited)
++        # Maintenance runs with its resolved snapshot, without holding or claiming
++        # the deployment lock for the lifetime of a potentially long-running job.
++        environment.pop('PRODUCTION_LOCK_HELD', None)
+         os.execvpe(command[0], command, environment)
+     except (ConfigurationError, OSError, KeyError):
+         # No raw provider exception/request, CLI output, or credential values.
+diff --git a/scripts/production_lock.py b/scripts/production_lock.py
+--- a/scripts/production_lock.py
++++ b/scripts/production_lock.py
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env python3
+ """Serialize production tooling from all worktrees against the shared configuration."""
+ import argparse
++from contextlib import contextmanager
+ import fcntl
+ import os
+ from pathlib import Path
+@@ -9,16 +10,27 @@
+ import sys
+
+
+-def run_locked(env_file, command, *, load_config=True):
+-    # Resolve links so all worktrees use the main checkout's single lock.
++@contextmanager
++def production_lock(env_file):
++    """Hold the common lock while resolving a production configuration snapshot."""
+     production_file = Path(env_file).resolve()
+-    # Build cleanup removes .tmp; keep the common lock outside disposable directories.
++    if os.environ.get('PRODUCTION_LOCK_HELD') == '1' and os.environ.get('PROD_ENV_FILE') == str(production_file):
++        yield dict(os.environ)
++        return
++    # Keep the lock outside directories removed by build cleanup.
+     lock_path = production_file.parent / '.production-deploy.lock'
+     lock_path.parent.mkdir(parents=True, exist_ok=True)
+     with lock_path.open('a') as lock:
+         print('Waiting for shared production tooling lock…', flush=True)
+         fcntl.flock(lock, fcntl.LOCK_EX)
+-        environment = {**os.environ, 'PROD_ENV_FILE': str(production_file), 'PRODUCTION_LOCK_HELD': '1'}
++        yield {**os.environ, 'PROD_ENV_FILE': str(production_file), 'PRODUCTION_LOCK_HELD': '1'}
++
++
++def run_locked(env_file, command, *, load_config=True):
++    production_file = Path(env_file).resolve()
++    if os.environ.get('PRODUCTION_LOCK_HELD') == '1' and os.environ.get('PROD_ENV_FILE') == str(production_file):
++        return subprocess.run(command).returncode
++    with production_lock(production_file) as environment:
+         # The recursive Make reads configuration only after this lock is held.
+         process = subprocess.Popen(command, env=environment, start_new_session=True)
+         previous = {}
+diff --git a/shared/memo/auth.py b/shared/memo/auth.py
+--- a/shared/memo/auth.py
++++ b/shared/memo/auth.py
+@@ -268,4 +268,6 @@
+                 tokens = json.load(response)
+         except (urllib.error.URLError, ValueError, TimeoutError):
+             raise Problem("Google sign-in could not be completed. Please try again.") from None
++        if not isinstance(tokens, dict) or not isinstance(tokens.get("access_token"), str) or not tokens["access_token"]:
++            raise Problem("Google sign-in could not be completed. Please try again.", 503)
+         return self.cognito_identity(tokens["access_token"], kind=pending["kind"])
+diff --git a/shared/memo/server.py b/shared/memo/server.py
+--- a/shared/memo/server.py
++++ b/shared/memo/server.py
+@@ -241,8 +241,9 @@
+             pass
+         except sqlite3.OperationalError:
+             self.respond(503, {"error": "Storage is busy. Please retry shortly."})
+-        except Exception:
+-            logging.exception("Request failed")
++        except Exception as error:
++            # Provider errors can contain credentials or raw request bodies.
++            logging.error("Request failed (%s)", type(error).__name__)
+             self.respond(500, {"error": "Something went wrong. Please try again."})
+
+     do_GET = handle_request
+diff --git a/static/auth.mjs b/static/auth.mjs
+--- a/static/auth.mjs
++++ b/static/auth.mjs
+@@ -1,25 +1,46 @@
+-// Store only a user-requested action across a Google redirect, never credentials.
++// Keep only explicit user actions across sign-in, never credentials.
+ export class PendingActions {
+-  constructor(storage, clock = Date.now) { this.storage = storage; this.clock = clock; this.key = "memo.pending-action"; }
++  constructor(storage = () => globalThis.sessionStorage, clock = Date.now) {
++    this.storage = storage;
++    this.clock = clock;
++    this.key = "memo.pending-action";
++    this.memory = null;
++  }
++  access() { return typeof this.storage === "function" ? this.storage() : this.storage; }
+   save(method, path, body, label = "", hash = "") {
+     const action = { method, path, body, label: String(label).slice(0, 160), hash: /^#item-[a-f0-9]{32}$/.test(hash) ? hash : "", at: this.clock() };
+     if (!this.valid(action)) throw new Error("Unsupported pending action");
+-    this.storage.setItem(this.key, JSON.stringify(action));
++    // Some browsers deny storage access entirely. Same-page sign-in still works.
++    this.memory = JSON.stringify(action);
++    try { this.access()?.setItem(this.key, this.memory); } catch { /* Use the in-memory draft. */ }
+   }
+   valid(action) {
+-    if (!action || !action.body || typeof action.body !== "object" || Array.isArray(action.body) || this.clock() - action.at > 3600000 || action.at > this.clock() + 1000) return false;
++    if (!action || !action.body || typeof action.body !== "object" || Array.isArray(action.body)
++        || !Number.isFinite(action.at) || this.clock() - action.at > 15 * 60 * 1000 || action.at > this.clock() + 1000
++        || typeof action.label !== "string" || action.label.length > 160
++        || (action.hash !== "" && !/^#item-[a-f0-9]{32}$/.test(action.hash))) return false;
++    const text = (value, max) => typeof value === "string" && value.length > 0 && value.length <= max;
+     let keys;
+-    if (action.method === "POST" && action.path === "/api/items") keys = ["title", "details"];
+-    else if (action.method === "POST" && action.path === "/api/messages") keys = ["text"];
+-    else if (action.method === "PUT" && /^\/api\/items\/[a-f0-9]{32}\/vote$/.test(action.path)) keys = ["supported"];
+-    else if (action.method === "PUT" && action.path === "/api/profile") keys = ["name", "website_url"];
++    if (action.method === "POST" && action.path === "/api/items" && text(action.body.title, 160)
++        && (action.body.details === undefined || typeof action.body.details === "string" && action.body.details.length <= 1000)) keys = ["title", "details"];
++    else if (action.method === "POST" && action.path === "/api/messages" && text(action.body.text, 500)) keys = ["text"];
++    else if (action.method === "PUT" && /^\/api\/items\/[a-f0-9]{32}\/vote$/.test(action.path)
++        && typeof action.body.supported === "boolean") keys = ["supported"];
++    else if (action.method === "PUT" && action.path === "/api/profile" && text(action.body.name, 32)
++        && (action.body.website_url === undefined || typeof action.body.website_url === "string" && action.body.website_url.length <= 2048)) keys = ["name", "website_url"];
+     else return false;
+-    return Object.keys(action.body).every((key) => keys.includes(key)) && JSON.stringify(action.body).length < 5000 && Number.isFinite(action.at);
++    return Object.keys(action.body).every((key) => keys.includes(key));
++  }
++  clear() {
++    this.memory = null;
++    try { this.access()?.removeItem(this.key); } catch { /* Storage may be unavailable. */ }
+   }
+   peek() {
+-    try { const action = JSON.parse(this.storage.getItem(this.key)); if (this.valid(action)) return action; } catch { /* Ignore invalid/tab-expired state. */ }
+-    this.storage.removeItem(this.key);
++    let saved = this.memory;
++    try { saved = this.access()?.getItem(this.key) ?? saved; } catch { /* Use the in-memory draft. */ }
++    try { const action = JSON.parse(saved); if (this.valid(action)) return action; } catch { /* Discard invalid state. */ }
++    this.clear();
+     return null;
+   }
+-  take() { const action = this.peek(); this.storage.removeItem(this.key); return action; }
++  take() { const action = this.peek(); this.clear(); return action; }
+ }
+diff --git a/static/forms.mjs b/static/forms.mjs
+--- a/static/forms.mjs
++++ b/static/forms.mjs
+@@ -19,7 +19,8 @@
+       clearError?.();
+       await submit();
+     } catch (error) {
+-      onError(error);
++      if (onError) await onError(error);
++      else throw error;
+     } finally {
+       controls.forEach((control, index) => { control.disabled = disabled[index]; });
+       if (previousBusy === null) form.removeAttribute("aria-busy");
+diff --git a/static/scripts.js b/static/scripts.js
+--- a/static/scripts.js
++++ b/static/scripts.js
+@@ -5,7 +5,7 @@
+
+ const $ = (selector) => document.querySelector(selector);
+ const state = { snapshot: null, view: "top", ranking: "all", share: null, chatOpen: false, authMode: "signin" };
+-const pending = new PendingActions(sessionStorage);
++const pending = new PendingActions();
+ const desktopChat = window.matchMedia("(min-width: 992px)");
+ let needsVisit = true;
+ const feed = new LiveFeed(async (options) => {
+diff --git a/tests/Dockerfile b/tests/Dockerfile
+--- a/tests/Dockerfile
++++ b/tests/Dockerfile
+@@ -13,4 +13,4 @@
+ COPY static/styles.css static/scripts.js static/share.mjs static/feed.mjs static/auth.mjs static/forms.mjs static/favicon.svg /app/static/
+ COPY scripts /app/scripts
+ COPY tests /app/tests
+-COPY cf.yml cf-code.yml cf-cert.yml docker-compose.yml docker-compose.test.yml docker-compose.scripts.yml Makefile .env.example .env.test /app/
++COPY cf.yml cf-code.yml cf-cert.yml docker-compose.yml docker-compose.test.yml docker-compose.scripts.yml Makefile .env.example .env.test.example /app/
+diff --git a/tests/auth.test.mjs b/tests/auth.test.mjs
+--- a/tests/auth.test.mjs
++++ b/tests/auth.test.mjs
+@@ -34,3 +34,28 @@
+   store.setItem("memo.pending-action", "invalid JSON");
+   assert.equal(pending.take(), null);
+ });
++
++test("blocked storage preserves a same-page action without breaking sign-in", () => {
++  const pending = new PendingActions(() => { throw new Error("Storage denied"); }, () => 1000);
++  pending.save("POST", "/api/messages", { text: "A retained draft" });
++  assert.equal(pending.take().body.text, "A retained draft");
++  assert.equal(pending.take(), null);
++});
++
++test("pending actions expire after fifteen minutes and preserve explicit withdrawal", () => {
++  const store = storage();
++  const pending = new PendingActions(store, () => 1000);
++  pending.save("PUT", `/api/items/${"a".repeat(32)}/vote`, { supported: false });
++  assert.equal(new PendingActions(store, () => 900999).peek().body.supported, false);
++  assert.equal(new PendingActions(store, () => 901001).take(), null);
++});
++
++test("malformed saved action types cannot execute or persist credentials", () => {
++  const pending = new PendingActions(storage(), () => 1000);
++  for (const body of [{}, { supported: "false" }, { supported: null }, { supported: true, password: "secret" }]) {
++    assert.throws(() => pending.save("PUT", `/api/items/${"a".repeat(32)}/vote`, body));
++  }
++  for (const body of [{ title: {} }, { title: "A proposal", details: [] }, { title: "x".repeat(161) }]) {
++    assert.throws(() => pending.save("POST", "/api/items", body));
++  }
++});
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,12 @@
++"""Fail isolated service tests on external calls, including swallowed failures."""
++import os
++from pathlib import Path
++
++
++def pytest_sessionfinish(session, exitstatus):
++    path = os.environ.get('TEST_EXTERNAL_CALL_LOG')
++    if path and Path(path).is_file() and Path(path).stat().st_size:
++        session.exitstatus = 1
++        reporter = session.config.pluginmanager.get_plugin('terminalreporter')
++        if reporter:
++            reporter.write_sep('!', 'Unmocked external-service attempts recorded; check test isolation')
+diff --git a/tests/forms.test.mjs b/tests/forms.test.mjs
+--- a/tests/forms.test.mjs
++++ b/tests/forms.test.mjs
+@@ -61,3 +61,29 @@
+   assert.equal(controls[0].disabled, false);
+   assert.equal(form.getAttribute("aria-busy"), "false");
+ });
++
++test("an asynchronous error handler finishes before retry is enabled", async () => {
++  const { form, controls } = fixture();
++  let finish;
++  let errors = 0;
++  const listener = bindForm(form, {
++    submit: () => { throw new Error("Unavailable"); },
++    onError: () => { errors++; return new Promise(resolve => { finish = resolve; }); },
++  });
++  const request = listener(event());
++  assert.equal(form.getAttribute("aria-busy"), "true");
++  await listener(event());
++  assert.equal(errors, 1);
++  assert.equal(controls[0].disabled, true);
++  finish();
++  await request;
++  assert.equal(controls[0].disabled, false);
++});
++
++test("a missing error callback propagates the failure and still restores the form", async () => {
++  const { form, controls } = fixture();
++  const listener = bindForm(form, { submit: () => { throw new Error("Unavailable"); } });
++  await assert.rejects(listener(event()), /Unavailable/);
++  assert.equal(form.getAttribute("aria-busy"), null);
++  assert.equal(controls[0].disabled, false);
++});
+diff --git a/tests/run_native.py b/tests/run_native.py
+new file mode 100644
+--- /dev/null
++++ b/tests/run_native.py
+@@ -0,0 +1,12 @@
++"""Run native tests and fail even when code catches a forbidden network call."""
++import sys
++import unittest
++
++from network_guard import VIOLATIONS
++
++if __name__ == '__main__':
++    suite = unittest.defaultTestLoader.discover('tests')
++    result = unittest.TextTestRunner(verbosity=2).run(suite)
++    if VIOLATIONS:
++        print('Tests attempted unmocked external-service calls.', file=sys.stderr)
++    sys.exit(0 if result.wasSuccessful() and not VIOLATIONS else 1)
+diff --git a/tests/support/network_guard.py b/tests/support/network_guard.py
+new file mode 100644
+--- /dev/null
++++ b/tests/support/network_guard.py
+@@ -0,0 +1,80 @@
++"""Test-only outbound network guard, installed before application imports."""
++import ipaddress
++import json
++import os
++from pathlib import Path
++import socket
++import sys
++
++VIOLATIONS = []
++
++
++LOCAL_SERVICES = {'api-lambda': 5000, 'web-lambda': 5000, 'dynamodb': 8000}
++
++
++class UnmockedExternalService(RuntimeError):
++    pass
++
++
++class NetworkGuard:
++    def __init__(self, record):
++        self.record = record
++        self.resolved = set()
++
++    def allowed(self, host, port):
++        if isinstance(host, bytes):
++            host = host.decode('ascii')
++        host = str(host).lower().rstrip('.')
++        if host == 'localhost':
++            return True
++        try:
++            if ipaddress.ip_address(host).is_loopback:
++                return True
++        except ValueError:
++            pass
++        return (host in LOCAL_SERVICES and LOCAL_SERVICES[host] == port) or (host, port) in self.resolved
++
++    def check(self, host, port):
++        if not self.allowed(host, port):
++            self.record({'host': str(host), 'port': port,
++                         'service': os.environ.get('TEST_SERVICE_NAME', 'tests')})
++            raise UnmockedExternalService('External service must be mocked in tests: ' + str(host))
++
++    def resolve(self, original, host, port, *args, **kwargs):
++        flags = kwargs.get('flags', args[3] if len(args) > 3 else 0)
++        passive = flags & socket.AI_PASSIVE and host in (None, '', '0.0.0.0', '::')
++        if not passive:
++            self.check(host, port)
++        results = original(host, port, *args, **kwargs)
++        if not passive:
++            self.resolved.update((address[0], address[1]) for *_, address in results)
++        return results
++
++    def audit(self, event, args):
++        if event in ('socket.connect', 'socket.sendto'):
++            address = args[-1]
++            # Unix-domain sockets do not contact external services.
++            if isinstance(address, tuple):
++                self.check(address[0], address[1])
++
++
++def install():
++    value = os.environ.get('TEST_EXTERNAL_CALL_LOG')
++    path = Path(value) if value else None
++
++    def record(attempt):
++        # Append one small record; all three test services share this audit file.
++        VIOLATIONS.append(attempt)
++        if path:
++            with path.open('a') as stream:
++                stream.write(json.dumps(attempt) + '\n')
++
++    guard = NetworkGuard(record)
++    original = socket.getaddrinfo
++
++    def resolve(*args, **kwargs):
++        return guard.resolve(original, *args, **kwargs)
++
++    socket.getaddrinfo = resolve
++    sys.addaudithook(guard.audit)
++    return guard
+diff --git a/tests/support/sitecustomize.py b/tests/support/sitecustomize.py
+new file mode 100644
+--- /dev/null
++++ b/tests/support/sitecustomize.py
+@@ -0,0 +1,6 @@
++"""Enable the outbound guard only in explicitly isolated test processes."""
++import os
++
++if os.environ.get('MEMO_TEST_NETWORK_GUARD') == '1':
++    from network_guard import install
++    guard = install()
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+--- a/tests/test_auth.py
++++ b/tests/test_auth.py
+@@ -176,3 +176,18 @@
+         with patch.object(auth, "cognito", return_value=attributes), self.assertRaises(Problem) as error:
+             auth.cognito_identity("unconfirmed-provider-token")
+         self.assertEqual(error.exception.status, 403)
++
++
++    def test_malformed_oauth_token_responses_fail_safely_and_cannot_be_replayed(self):
++        import io
++        settings = {**self.settings, "app_stage": "dev", "auth_provider": "cognito", "google_enabled": True, "cognito_client_id": "client", "cognito_user_pool_id": "pool", "cognito_domain": "https://auth.example.test", "auth_callback_url": "https://memo.example/api/auth/google/callback"}
++        auth = Auth(self.store, settings)
++        for tokens in (None, [], {}, {"access_token": ""}, {"access_token": 42}):
++            response, binding = auth.google_start({"kind": "human"})
++            state = parse_qs(urlsplit(response["authorize_url"]).query)["state"][0]
++            with patch("memo.auth.urllib.request.urlopen", return_value=io.BytesIO(json.dumps(tokens).encode())), patch.object(auth, "cognito_identity") as identity:
++                with self.assertRaises(Problem):
++                    auth.google_finish("private-code", state, binding)
++                identity.assert_not_called()
++            with self.assertRaises(Problem):
++                auth.google_finish("private-code", state, binding)
+diff --git a/tests/test_endpoint_contract.py b/tests/test_endpoint_contract.py
+--- a/tests/test_endpoint_contract.py
++++ b/tests/test_endpoint_contract.py
+@@ -71,6 +71,16 @@
+     @staticmethod
+     def cookie(response, name):
+         return next(value.split(";", 1)[0] for value in response.cookies if value.startswith(name + "="))
++
++    def test_internal_errors_log_only_the_error_type_not_provider_details(self):
++        private = "private-provider-token private-callback-code user@example.test"
++        with patch.object(self.store, "snapshot", side_effect=RuntimeError(private)), self.assertLogs(level="ERROR") as records:
++            response = self.request("GET", "/api/state")
++        self.assertIn(response.status, (500, 503))
++        self.assertNotIn(private, json.dumps(response.body))
++        self.assertIn("RuntimeError", " ".join(records.output))
++        for value in private.split():
++            self.assertNotIn(value, " ".join(records.output))
+
+     def test_health_and_public_state_need_no_account(self):
+         self.assertTrue(self.expect("GET", "/api/health").body["ok"])
+diff --git a/tests/test_network_isolation.py b/tests/test_network_isolation.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_network_isolation.py
+@@ -0,0 +1,32 @@
++"""The guard rejects real transports while allowing isolated local services."""
++import socket
++import unittest
++
++from support.network_guard import NetworkGuard, UnmockedExternalService
++
++
++class NetworkIsolationTests(unittest.TestCase):
++    def setUp(self):
++        self.attempts = []
++        self.guard = NetworkGuard(self.attempts.append)
++
++    def test_external_dns_connect_and_udp_fail_before_transport(self):
++        for event, arguments in (("socket.connect", (None, ("203.0.113.5", 443))),
++                                 ("socket.sendto", (None, b"data", ("203.0.113.5", 443)))):
++            with self.assertRaises(UnmockedExternalService):
++                self.guard.audit(event, arguments)
++        with self.assertRaises(UnmockedExternalService):
++            self.guard.resolve(lambda *a: self.fail("Must reject before DNS"), "provider.example", 443)
++        self.assertEqual(len(self.attempts), 3)
++
++    def test_only_declared_services_loopback_and_their_resolved_addresses_are_allowed(self):
++        for host, port in (("localhost", 5000), ("127.0.0.1", 8000), ("::1", 5000), ("dynamodb", 8000), ("api-lambda", 5000)):
++            self.guard.check(host, port)
++        resolved = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.20.0.2", 8000))]
++        self.assertEqual(self.guard.resolve(lambda *args: resolved, "dynamodb", 8000), resolved)
++        self.guard.check("172.20.0.2", 8000)
++        with self.assertRaises(UnmockedExternalService):
++            self.guard.check("172.20.0.2", 443)
++        with self.assertRaises(UnmockedExternalService):
++            self.guard.check("dynamodb", 443)
++        self.guard.audit("socket.connect", (None, "/tmp/local.sock"))
+diff --git a/tests/test_production_tooling.py b/tests/test_production_tooling.py
+--- a/tests/test_production_tooling.py
++++ b/tests/test_production_tooling.py
+@@ -12,7 +12,7 @@
+
+ import production_config as config
+ from aws import Deployment, fetch_initial_snapshot
+-from production_lock import run_locked
++from production_lock import run_locked, production_lock
+ from utils import load_template
+ from worktree_production import link_production_env
+ from create_worktree import copy_configuration, rewrite_env, SetupError, port_value
+@@ -221,3 +221,44 @@
+         self.assertEqual(resources["ApiAccessLogGroup"]["Properties"]["RetentionInDays"], 14)
+         distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
+         self.assertEqual(distribution["DefaultCacheBehavior"]["ViewerProtocolPolicy"], "redirect-to-https")
++
++
++    def test_invalidation_requires_exact_explicit_paths_before_any_aws_call(self):
++        deployment = Deployment(self.path)
++        for paths in ([], ["/*"], ["/assets/*"], ["/assets/"], ["//other/path"], ["/a?b"], ["/a b"]):
++            deployment.invalidation_paths = paths
++            with self.subTest(paths=paths), patch.object(deployment, "output") as output:
++                with self.assertRaises(ValueError):
++                    deployment.execute("invalidate")
++                output.assert_not_called()
++
++    def test_large_application_templates_use_the_existing_code_bucket(self):
++        deployment = Deployment(self.path)
++        with patch.object(deployment, "output", return_value="existing-bucket"), patch.object(deployment, "run") as run:
++            deployment.execute("deploy-infra")
++        command = run.call_args.args[0]
++        self.assertEqual(command[command.index("--s3-bucket") + 1], "existing-bucket")
++        self.assertEqual(command[command.index("--s3-prefix") + 1], "cloudformation")
++
++    def test_maintenance_resolves_under_lock_then_releases_before_exec(self):
++        import fcntl
++        def environment(bootstrap, inherited):
++            self.assertEqual(inherited["PRODUCTION_LOCK_HELD"], "1")
++            return {**inherited, "DYNAMODB_TABLE": "memo-prod"}
++        def execute(program, command, env):
++            self.assertNotIn("PRODUCTION_LOCK_HELD", env)
++            self.assertEqual(env["DYNAMODB_TABLE"], "memo-prod")
++            with (self.root / ".production-deploy.lock").open("a") as lock:
++                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        with patch.dict(os.environ, {}, clear=True), patch.object(config, "script_environment", side_effect=environment), patch.object(config.os, "execvpe", side_effect=execute) as execute_mock, contextlib.redirect_stdout(io.StringIO()):
++            config.main(["--env-file", str(self.path), "run", "--", "maintenance"])
++        execute_mock.assert_called_once()
++
++    def test_nested_matching_lock_does_not_reacquire_or_spawn_a_session(self):
++        inherited = {"PRODUCTION_LOCK_HELD": "1", "PROD_ENV_FILE": str(self.path.resolve())}
++        with patch.dict(os.environ, inherited, clear=True), patch("production_lock.fcntl.flock") as flock, patch("production_lock.subprocess.run", return_value=SimpleNamespace(returncode=4)) as run:
++            with production_lock(self.path) as environment:
++                self.assertEqual(environment["PROD_ENV_FILE"], str(self.path.resolve()))
++            self.assertEqual(run_locked(self.path, ["make", "deploy"]), 4)
++        flock.assert_not_called()
++        run.assert_called_once()

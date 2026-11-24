@@ -1,0 +1,75 @@
+// Keep the complete loaded prefix fresh, rather than combining stale ranking pages.
+export class LiveFeed {
+  constructor(fetchSnapshot, pageSize = 10) {
+    this.fetchSnapshot = fetchSnapshot;
+    this.pageSize = pageSize;
+    this.serial = 0;
+    this.select("human", "top");
+  }
+
+  select(ranking, view) {
+    this.serial += 1;
+    this.ranking = ranking;
+    this.view = view;
+    this.limit = this.pageSize;
+    this.snapshot = null;
+    this.pending = false;
+    this.loadingMore = false;
+    this.loadError = null;
+  }
+
+  hydrate(snapshot) {
+    if (!snapshot || snapshot.view !== this.view || snapshot.ranking !== this.ranking
+        || snapshot.offset !== 0 || snapshot.limit !== this.pageSize
+        || !Array.isArray(snapshot.items) || snapshot.items.length > this.pageSize) return false;
+    this.snapshot = snapshot;
+    this.limit = this.pageSize;
+    return true;
+  }
+
+  async refresh() {
+    const request = ++this.serial;
+    const { ranking, view, limit } = this;
+    this.pending = true;
+    try {
+      // Bound individual responses while allowing browsing beyond 1000 proposals.
+      const pages = [];
+      for (let offset = 0; offset < limit; offset += 1000) {
+        pages.push(this.fetchSnapshot({ ranking, view, offset, limit: Math.min(1000, limit - offset) }));
+      }
+      const snapshots = await Promise.all(pages);
+      if (request !== this.serial) return null;
+      if (snapshots.some((page, index) => page.limit !== Math.min(1000, limit - index * 1000))) {
+        throw new Error("The API needs updating. Restart the application and reload this page.");
+      }
+      const unique = new Map();
+      for (const page of snapshots) for (const item of page.items) if (!unique.has(item.id)) unique.set(item.id, item);
+      const items = [...unique.values()];
+      const score = ranking === "all" ? "total_votes" : `${ranking}_votes`;
+      items.sort((a, b) => view === "newest"
+        ? b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)
+        : b[score] - a[score] || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+      this.snapshot = { ...snapshots[0], items, has_more: items.length < snapshots[0].total_items };
+      this.loadingMore = false;
+      this.pending = false;
+      return this.snapshot;
+    } catch (error) {
+      if (request !== this.serial) return null;
+      this.pending = false;
+      if (this.loadingMore) {
+        this.limit = Math.max(this.pageSize, Math.ceil(this.snapshot.items.length / this.pageSize) * this.pageSize);
+        this.loadingMore = false;
+        this.loadError = error;
+      }
+      throw error;
+    }
+  }
+
+  async loadMore() {
+    if (this.pending || !this.snapshot?.has_more) return null;
+    this.limit += this.pageSize;
+    this.loadingMore = true;
+    this.loadError = null;
+    return this.refresh();
+  }
+}

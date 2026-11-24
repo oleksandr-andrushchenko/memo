@@ -1,0 +1,2 @@
+# Preserve the context prefixes and Makefile tabs in the archived review diff.
+docs/promptcatalog-port.patch -whitespace

@@ -35,3 +35,19 @@ static/*
 !static/styles.css
 !static/scripts.js
 !static/robots.txt
+!static/share.mjs
+!static/feed.mjs
+!static/auth.mjs
+!static/forms.mjs
+.emails/
+!static/favicon.svg
+
+# Local MVP database, credentials, and browser test artifacts
+.local/
+.aws/
+.env.*
+!.env.example
+!.env.test.example
+!.env.prod.example
+.production-deploy.lock
+.prod-bootstrap-*

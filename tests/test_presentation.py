@@ -1,0 +1,188 @@
+import contextlib
+import html
+import io
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app_config import ROOT, load_config
+from generate_site_build import build
+from memo.presentation import render_html
+from memo.store import Store
+from memo.cli import seed
+
+
+class PresentationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name)
+        self.template = (ROOT / "web-lambda/index.html").read_text()
+
+    def settings(self, **values):
+        return load_config({"MEMO_DB": str(self.path / "test.sqlite3"), **values}, site_file=self.path / "unused.json")
+
+    def test_default_introduction_matches_api_configuration_before_javascript(self):
+        settings = self.settings(PARTY_A="Residents", PARTY_B="Organizers")
+        site = settings["site"]
+        self.assertEqual(site["title"], "Memorandum between Residents and Organizers")
+        self.assertIn("Residents and Organizers", site["purpose"])
+        rendered = render_html(self.template, site)
+        self.assertIn(f'<h1 class="mb-0" id="memo-title">{site["title"]}</h1>', rendered)
+        self.assertIn(f'id="memo-purpose">{site["purpose"]}</p>', rendered)
+        self.assertNotIn('>Memorandum between A and B<', rendered)
+        self.assertEqual(render_html(rendered, site), rendered)
+
+    def test_custom_text_is_escaped_and_not_replaced_with_generic_copy(self):
+        site = self.settings(MEMO_TITLE='A <shared> agreement & "terms"', MEMO_PURPOSE='Agree on <em>clear</em> commitments.', PARTY_A="A & B")["site"]
+        rendered = render_html(self.template, site)
+        self.assertIn(html.escape(site["title"]), rendered)
+        self.assertIn(html.escape(site["purpose"]), rendered)
+        self.assertIn(f'<meta name="apple-mobile-web-app-title" content="{html.escape(site["title"], quote=True)}">', rendered)
+        self.assertNotIn("<em>clear</em>", rendered)
+        self.assertIn(f'<title>{html.escape(site["title"])} — Memo</title>', rendered)
+
+    def test_static_build_contains_configured_copy_without_waiting_for_api(self):
+        settings = self.settings(MEMO_TITLE="Our shared garden", MEMO_PURPOSE="Agree how to maintain the garden.")
+        with patch("generate_site_build.load_config", return_value=settings):
+            output = build(self.path / "site")
+        page = (output / "index.html").read_text()
+        self.assertIn('<h1 class="mb-0" id="memo-title">Our shared garden</h1>', page)
+        self.assertIn('id="memo-purpose">Agree how to maintain the garden.</p>', page)
+
+    def test_live_site_build_renders_configured_search_social_and_page_copy(self):
+        site_file = self.path / "site.json"
+        site_file.write_text(json.dumps({
+            "question": "How should we care for the park?",
+            "seo_title": "Park plan & proposals",
+            "seo_description": 'Vote on "park care" <proposals>.',
+            "voting_instructions": "Choose the priorities you support.",
+            "proposal_button_label": "Suggest a park improvement",
+            "about_intro": "Read the plan & share your feedback.",
+        }))
+        settings = load_config({
+            "APP_STAGE": "prod", "PUBLIC_URL": "https://memo.example/index.html?source=example",
+        }, site_file=site_file)
+        page = (build(self.path / "site", settings=settings, snapshot={}) / "index.html").read_text()
+        self.assertIn("<title>Park plan &amp; proposals</title>", page)
+        self.assertIn('content="Vote on &quot;park care&quot; &lt;proposals&gt;."', page)
+        self.assertIn('<meta property="og:title" content="Park plan &amp; proposals">', page)
+        self.assertIn('<link rel="canonical" href="https://memo.example/">', page)
+        self.assertIn('<meta property="og:url" content="https://memo.example/">', page)
+        self.assertNotIn('name="robots"', page)
+        self.assertIn('id="memo-title">How should we care for the park?</h1>', page)
+        self.assertIn("Choose the priorities you support.", page)
+        self.assertIn('id="proposal-button-label">Suggest a park improvement</span>', page)
+        self.assertIn('id="about-intro">Read the plan &amp; share your feedback.</p>', page)
+
+    def test_preview_uses_purpose_and_stays_out_of_search(self):
+        settings = self.settings(APP_STAGE="dev", PUBLIC_URL="https://dev.example/", MEMO_PURPOSE="Agree on a park plan.")
+        page = (build(self.path / "site", settings=settings, snapshot={}) / "index.html").read_text()
+        self.assertIn('<meta name="description" content="Agree on a park plan.">', page)
+        self.assertIn('<meta name="robots" content="noindex">', page)
+        self.assertNotIn('rel="canonical"', page)
+
+    def test_initial_header_uses_configured_support_and_request_account(self):
+        site_file = self.path / "site.json"
+        site_file.write_text(json.dumps({"support_url": "https://example.com/support?a=1&b=2", "allow_multiple_votes": False}))
+        site = load_config({"SUPPORT_URL": ""}, site_file=site_file)["site"]
+        actor = {"id": "test", "name": "Alex & team", "kind": "agent"}
+        rendered = render_html(self.template, site, actor=actor, visit_recorded=True)
+        self.assertIn('id="support-form" class="d-grid" action="https://example.com/support?a=1&amp;b=2"', rendered)
+        self.assertIn('id="account-label">Alex &amp; team</span>', rendered)
+        self.assertNotRegex(rendered, r'id="sign-out"[^>]*\bhidden\b')
+        self.assertIn('id="ranking-vote-rule">Each account can have one active vote.', rendered)
+        static = render_html(self.template, site)
+        self.assertIn('id="account-label">Account</span>', static)
+        self.assertRegex(static, r'id="sign-out"[^>]*\bhidden\b')
+
+    def test_question_sets_heading_and_search_title_in_static_build(self):
+        question = "What should A & B agree on?"
+        (self.path / "site.json").write_text(json.dumps({"question": question}))
+        settings = load_config({"MEMO_DB": str(self.path / "test.sqlite3")}, site_file=self.path / "site.json")
+        self.assertEqual(settings["site"]["title"], question)
+        self.assertEqual(load_config({"MEMO_QUESTION": ""}, site_file=self.path / "site.json")["site"]["title"], question)
+        with patch("generate_site_build.load_config", return_value=settings):
+            page = (build(self.path / "site") / "index.html").read_text()
+        self.assertIn('<h1 class="mb-0" id="memo-title">What should A &amp; B agree on?</h1>', page)
+        self.assertIn('<title>What should A &amp; B agree on? — Memo</title>', page)
+        self.assertEqual(self.settings(MEMO_QUESTION="  Another question?  ")["site"]["title"], "Another question?")
+
+    def test_question_rejects_nontext_configuration(self):
+        with self.assertRaisesRegex(ValueError, "question must be text"):
+            self.settings(MEMO_QUESTION=123)
+
+    def test_configured_consideration_details_are_in_initial_html_and_state(self):
+        site_file = self.path / "site.json"
+        site_file.write_text(json.dumps({"due_date": "2026-12-01", "considered_positions": 5}))
+        settings = load_config({"MEMO_DB": str(self.path / "test.sqlite3")}, site_file=site_file)
+        page = (build(self.path / "site", settings=settings) / "index.html").read_text()
+        self.assertIn('Due <time datetime="2026-12-01">December 1, 2026</time>.', page)
+        self.assertIn("The top 5 proposals by votes will be considered.", page)
+        initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
+        self.assertEqual(initial["config"]["due_date"], "2026-12-01")
+        self.assertEqual(initial["config"]["considered_positions"], 5)
+
+    def test_invalid_consideration_settings_are_rejected(self):
+        site_file = self.path / "site.json"
+        for field, value in (("due_date", "2026-02-30"), ("due_date", "20261201"),
+                             ("considered_positions", 0), ("considered_positions", True)):
+            with self.subTest(field=field, value=value):
+                site_file.write_text(json.dumps({field: value}))
+                with self.assertRaisesRegex(ValueError, field):
+                    load_config({}, site_file=site_file)
+
+    def test_static_build_has_first_ten_results_without_javascript(self):
+        store = Store(self.path / "seed.sqlite3")
+        with contextlib.redirect_stdout(io.StringIO()):
+            seed(store)
+        page = (build(self.path / "site", store=store, settings=self.settings()) / "index.html").read_text()
+        snapshot = store.snapshot(ranking="all", view="top", limit=10)
+        self.assertEqual(page.count('<article class="item-card card'), 10)
+        self.assertEqual(page.count('<details class="item-content">'), 10)
+        self.assertEqual(len(re.findall(r'<summary class="item-summary\b[^"\n]*"><h3 class="item-title\b[^"\n]*">', page)), 10)
+        self.assertNotRegex(page, r'<details[^>]*\bopen\b')
+        self.assertRegex(page, r'</summary><div class="vote-breakdown\b[^"\n]*">.*?</details><button type="button" class="vote-button')
+        for item in snapshot["items"]:
+            self.assertIn(f'id="item-{item["id"]}"', page)
+            self.assertIn(html.escape(item["title"]), page)
+        self.assertRegex(page, r'<span class="vote-count\b[^"\n]*">3</span>')
+        self.assertNotIn("Loading proposals…", page)
+        initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
+        self.assertEqual((initial["view"], initial["limit"], initial["total_items"], initial["has_more"]), ("top", 10, 25, True))
+        self.assertEqual([item["id"] for item in initial["items"]], [item["id"] for item in snapshot["items"]])
+        self.assertEqual(initial["messages"], [])
+        self.assertEqual(initial["auth"], {"google_enabled": False, "local_email": True, "development_login": True})
+
+    def test_embedded_results_are_escaped_and_never_contain_personal_session_data(self):
+        store = Store(self.path / "escaped.sqlite3")
+        author, _ = store.create_actor("agent", "Author <name>")
+        item = store.create_item(author["id"], 'Literal </script><img src=x onerror=alert(1)>', '<script>alert("details")</script>')
+        store.vote(author["id"], item, True)
+        snapshot = store.snapshot(actor_id=author["id"], ranking="all", limit=10)
+        snapshot.update(actor={"email": "private@example.test"}, access_token="private-token")
+        site = {**self.settings()["site"], "private_setting": "private-config-value"}
+        page = render_html(self.template, site, snapshot)
+        self.assertNotIn('<img src=x', page)
+        self.assertNotIn('<script>alert', page)
+        self.assertIn('Literal &lt;/script&gt;&lt;img', page)
+        for value in ("private@example.test", "private-token", "private-config-value"):
+            self.assertNotIn(value, page)
+        payload = re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1]
+        self.assertNotIn("<", payload)
+        initial = json.loads(payload)
+        self.assertIsNone(initial["actor"])
+        self.assertEqual(initial["items"][0]["supported"], 0)
+        self.assertNotIn("actor_id", initial["items"][0])
+
+    def test_production_snapshot_build_does_not_open_a_local_store(self):
+        store = Store(self.path / "production.sqlite3")
+        author, _ = store.create_actor("human", "Public author")
+        store.create_item(author["id"], "A production proposal.")
+        snapshot = store.snapshot(ranking="all", view="top", limit=10)
+        with patch("generate_site_build.create_store", side_effect=AssertionError("No local data in production")):
+            page = (build(self.path / "site", snapshot=snapshot, settings=self.settings()) / "index.html").read_text()
+        self.assertIn("A production proposal.", page)
