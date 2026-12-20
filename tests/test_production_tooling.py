@@ -34,7 +34,7 @@ class ProductionToolingTests(unittest.TestCase):
         self.assertEqual(service, "ssm")
         if operation == "get-parameters":
             return {
-                "Parameters": [{"Name": name, "Value": self.records[name], "Type": "String"} for name in payload["Names"] if name in self.records],
+                "Parameters": [{"Name": name, "Value": self.records[name], "Type": config.parameter_type(name)} for name in payload["Names"] if name in self.records],
                 "InvalidParameters": [name for name in payload["Names"] if name not in self.records],
             }
         if operation == "put-parameter":
@@ -44,13 +44,58 @@ class ProductionToolingTests(unittest.TestCase):
             self.records[payload["Name"]] = payload["Value"]
             return {}
         if operation == "get-parameter":
-            return {"Parameter": {"Value": self.records[args[1]], "Type": "String"}}
+            name = payload["Name"] if payload else args[1]
+            return {"Parameter": {"Value": self.records[name], "Type": config.parameter_type(name)}}
         raise AssertionError(operation)
 
     def migrate(self, apply=False):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             config.migrate(self.path, "/memo/prod/", "memo/prod/", apply, self.reader)
         return output.getvalue()
+
+    def deployment(self, path):
+        self.migrate(True)
+        with patch("aws.cloud_values", side_effect=lambda values: config.cloud_values(values, self.reader)):
+            return Deployment(path)
+
+    def test_production_requires_ssm(self):
+        with self.assertRaises(ValueError):
+            Deployment(self.path)
+        with self.assertRaises(config.ConfigurationError):
+            config.script_environment(self.values, {}, self.reader)
+
+    def test_first_deploy_placeholders_are_verified_but_inactive(self):
+        self.path.write_text(self.path.read_text().replace("ZEXAMPLE", ""))
+        with contextlib.redirect_stdout(io.StringIO()):
+            config.migrate(self.path, "/memo/prod/", apply=True, reader=self.reader, fill_missing=True, profile="default")
+        bootstrap = config.bootstrap_values(self.path)
+        self.assertEqual(bootstrap["AWS_PROFILE"], "default")
+        self.assertEqual(len(self.records), len(config.CONFIG_KEYS | config.SECRET_KEYS))
+        self.assertEqual(self.records["/memo/prod/HOSTED_ZONE_ID"], "REPLACE_ME")
+        with self.assertRaises(config.ConfigurationError):
+            config.cloud_values(bootstrap, self.reader)
+        self.records["/memo/prod/HOSTED_ZONE_ID"] = "ZEXAMPLE"
+        values, credentials = config.cloud_values(bootstrap, self.reader)
+        self.assertNotIn("GOOGLE_CREDENTIALS_SECRET_ARN", values)
+        self.assertFalse(credentials)
+
+    def test_secure_parameter_migration_and_no_plaintext_fallback(self):
+        self.path.write_text(self.path.read_text() + "TELEGRAM_BOT_TOKEN=dummy-token\nTELEGRAM_CHAT_ID=dummy-chat\n")
+        self.records["/memo/prod/TELEGRAM_BOT_TOKEN"] = "dummy-token"
+        output = self.migrate(True)
+        self.assertNotIn("dummy-token", output + self.path.read_text())
+        writes = [payload for _, operation, _, payload in self.calls if operation == "put-parameter"]
+        self.assertEqual({row["Name"] for row in writes if row["Type"] == "SecureString"},
+                         {"/memo/prod/TELEGRAM_BOT_TOKEN", "/memo/prod/TELEGRAM_CHAT_ID"})
+        bootstrap = config.bootstrap_values(self.path)
+        self.assertEqual(bootstrap["PROD_SECRET_STORE"], "ssm")
+        def plaintext(*args, **kwargs):
+            result = self.reader(*args, **kwargs)
+            for row in result["Parameters"]:
+                row["Type"] = "String"
+            return result
+        with self.assertRaises(config.ConfigurationError):
+            config.cloud_values(bootstrap, plaintext)
 
     def test_migration_review_is_read_only_and_does_not_print_values(self):
         before = self.path.read_bytes()
@@ -112,7 +157,7 @@ class ProductionToolingTests(unittest.TestCase):
     def test_scoped_cache_invalidation_and_atomic_build_version_update(self):
         link = self.root / "linked.env.prod"
         link.symlink_to(self.path)
-        deployment = Deployment(link)
+        deployment = self.deployment(link)
         deployment.invalidation_paths = ["/", "/index.html", "/scripts.js"]
         with patch.object(deployment, "output", return_value="distribution"), patch.object(deployment, "run") as run:
             deployment.execute("invalidate")
@@ -125,11 +170,15 @@ class ProductionToolingTests(unittest.TestCase):
         self.assertEqual(config.read_env(link)["API_LAMBDA_CODE_TIMESTAMP"], "fedcba9876543210")
 
     def test_production_scripts_resolve_stack_resources_and_clear_local_credentials(self):
+        self.migrate(True)
+        bootstrap = config.bootstrap_values(self.path)
         outputs = {"DynamoDBTableName": "memo-prod-app", "CognitoUserPoolId": "pool", "CognitoClientId": "client"}
         def reader(bootstrap, service, operation, *args, payload=None):
+            if service == "ssm":
+                return self.reader(bootstrap, service, operation, *args, payload=payload)
             self.assertEqual((service, operation), ("cloudformation", "describe-stacks"))
             return {"Stacks": [{"Outputs": [{"OutputKey": key, "OutputValue": value} for key, value in outputs.items()]}]}
-        environment = config.script_environment(self.values, {"PATH": "/usr/bin", "STORAGE_BACKEND": "sqlite", "DYNAMODB_ENDPOINT": "http://localhost:8000", "MEMO_DB": "private.sqlite3", "AWS_SECRET_ACCESS_KEY": "local-dummy"}, reader)
+        environment = config.script_environment(bootstrap, {"PATH": "/usr/bin", "STORAGE_BACKEND": "sqlite", "DYNAMODB_ENDPOINT": "http://localhost:8000", "MEMO_DB": "private.sqlite3", "AWS_SECRET_ACCESS_KEY": "local-dummy"}, reader)
         self.assertEqual(environment["STORAGE_BACKEND"], "dynamodb")
         self.assertEqual(environment["DYNAMODB_TABLE"], "memo-prod-app")
         self.assertEqual(environment["AUTH_PROVIDER"], "cognito")
@@ -137,10 +186,11 @@ class ProductionToolingTests(unittest.TestCase):
         for name in ("MEMO_DB", "DYNAMODB_ENDPOINT", "AWS_SECRET_ACCESS_KEY"):
             self.assertNotIn(name, environment)
         with self.assertRaises(config.ConfigurationError):
-            config.script_environment(self.values, {}, lambda *args, **kwargs: {"Stacks": []})
+            with patch("production_config.cloud_values", return_value=({}, {})):
+                config.script_environment(bootstrap, {}, lambda *args, **kwargs: {"Stacks": []})
 
     def test_site_upload_captures_production_results_before_upload_and_stops_on_failure(self):
-        deployment = Deployment(self.path)
+        deployment = self.deployment(self.path)
         site = {"title": "Production question", "purpose": "A public discussion", "party_a": "A", "party_b": "B"}
         snapshot = {"view": "top", "ranking": "all", "offset": 0, "limit": 10, "items": [], "config": site}
         with patch.object(deployment, "output", side_effect=lambda stack, key: "https://memo.example.test/" if key == "SiteURL" else "bucket"), patch("aws.fetch_initial_snapshot", return_value=snapshot) as fetch, patch("generate_site_build.build") as build, patch.object(deployment, "run") as upload:
@@ -224,7 +274,7 @@ class ProductionToolingTests(unittest.TestCase):
 
 
     def test_invalidation_requires_exact_explicit_paths_before_any_aws_call(self):
-        deployment = Deployment(self.path)
+        deployment = self.deployment(self.path)
         for paths in ([], ["/*"], ["/assets/*"], ["/assets/"], ["//other/path"], ["/a?b"], ["/a b"]):
             deployment.invalidation_paths = paths
             with self.subTest(paths=paths), patch.object(deployment, "output") as output:
@@ -233,7 +283,7 @@ class ProductionToolingTests(unittest.TestCase):
                 output.assert_not_called()
 
     def test_large_application_templates_use_the_existing_code_bucket(self):
-        deployment = Deployment(self.path)
+        deployment = self.deployment(self.path)
         with patch.object(deployment, "output", return_value="existing-bucket"), patch.object(deployment, "run") as run:
             deployment.execute("deploy-infra")
         command = run.call_args.args[0]

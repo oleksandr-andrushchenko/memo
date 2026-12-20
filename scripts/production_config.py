@@ -9,17 +9,24 @@ import subprocess
 import sys
 
 
-# Explicit classification prevents a newly added credential from silently entering SSM.
-# Memo uses opaque sessions and existing provider-secret ARNs, not raw signing keys.
-SECRET_KEYS = frozenset()
+# Provider-managed Google JSON stays with Cognito. Scalar credentials use SSM.
+SECRET_KEYS = frozenset({
+    'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'IP_BLACKLIST',
+    'APP_SECRET', 'AUTH_JWT_SECRET', 'NOTIFICATION_EMAIL', 'NOTIFICATION_PHONE',
+    'TINYMCE_API_KEY', 'GOOGLE_OAUTH_CLIENT_SECRET',
+})
 CONFIG_KEYS = frozenset({
+    'TELEGRAM_LOG_LEVEL', 'WEB_BASE_URL', 'APP_DEBUG', 'CLOUDFRONT_CERTIFICATE_ARN',
+    'GOOGLE_ANALYTICS_ID', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_SEARCH_CONSOLE_SITE_URL',
+    'API_CERTIFICATE_ARN', 'CSS_CACHE_COUNTER', 'JS_CACHE_COUNTER', 'WEB_LAMBDA_CODE_TIMESTAMP',
     'AWS_OWNER', 'APP_STAGE', 'APP_ENV', 'DOMAIN_NAME', 'HOSTED_ZONE_ID',
     'GOOGLE_CREDENTIALS_SECRET_ARN', 'SES_SOURCE_ARN', 'SES_FROM_EMAIL',
 })
 LOCAL_KEYS = frozenset({
-    'AWS_STACK', 'AWS_PROJECT', 'AWS_REGION', 'PROD_CONFIG_PREFIX', 'PROD_SECRETS_PREFIX',
+    'AWS_STACK', 'AWS_PROJECT', 'AWS_PROFILE', 'AWS_REGION', 'PROD_CONFIG_PREFIX', 'PROD_SECRETS_PREFIX', 'PROD_SECRET_STORE',
     'API_LAMBDA_CODE_TIMESTAMP',
 })
+PLACEHOLDER = 'REPLACE_ME'
 DEFAULTS = {'APP_ENV': 'dev'}
 
 
@@ -77,18 +84,18 @@ def aws_json(bootstrap, *arguments, payload=None):
         service, operation, *options = arguments
         kwargs = dict(payload or {})
         if options:
-            if len(options) != 2 or options[0] not in ('--name', '--secret-id'):
+            if len(options) != 2 or options[0] != '--name':
                 raise ConfigurationError('Unsupported configuration request')
-            kwargs['Name' if options[0] == '--name' else 'SecretId'] = options[1]
+            kwargs['Name'] = options[1]
         try:
-            session = boto3.Session(profile_name=bootstrap['AWS_PROJECT'], region_name=bootstrap['AWS_REGION'])
+            session = boto3.Session(profile_name=bootstrap.get('AWS_PROFILE') or bootstrap['AWS_PROJECT'], region_name=bootstrap['AWS_REGION'])
             return getattr(session.client(service), operation.replace('-', '_'))(**kwargs)
         except ClientError as error:
             code = error.response.get('Error', {}).get('Code', 'Unknown')
             raise StoreError(service, operation, code) from None
         except BotoCoreError:
             raise StoreError(service, operation) from None
-    command = ['aws', '--profile', bootstrap['AWS_PROJECT'], '--region', bootstrap['AWS_REGION'],
+    command = ['aws', '--profile', bootstrap.get('AWS_PROFILE') or bootstrap['AWS_PROJECT'], '--region', bootstrap['AWS_REGION'],
                '--no-cli-pager', '--output', 'json', *arguments]
     result = run_aws_cli(command, payload)
     if result.returncode:
@@ -108,55 +115,47 @@ def bootstrap_values(path):
     for key in ('AWS_PROJECT', 'AWS_REGION', 'AWS_STACK'):
         if not values.get(key):
             raise ConfigurationError(f'Missing bootstrap setting: {key}')
-    configured = [bool(values.get(key)) for key in ('PROD_CONFIG_PREFIX', 'PROD_SECRETS_PREFIX')]
-    if any(configured):
-        if not all(configured):
-            raise ConfigurationError('PROD_CONFIG_PREFIX and PROD_SECRETS_PREFIX must be configured together')
-        validate_prefixes(values['PROD_CONFIG_PREFIX'], values['PROD_SECRETS_PREFIX'])
+    if values.get('PROD_SECRET_STORE', 'ssm') != 'ssm':
+        raise ConfigurationError('Only SSM Parameter Store is supported')
+    if 'PROD_CONFIG_PREFIX' in values or 'PROD_SECRETS_PREFIX' in values:
+        validate_prefix(values.get('PROD_CONFIG_PREFIX', ''))
     return values
 
 
-def validate_prefixes(parameter_prefix, secret_prefix):
-    if (not re.fullmatch(r'/[A-Za-z0-9_./-]+/', parameter_prefix)
-            or not re.fullmatch(r'[A-Za-z0-9/_+=.@-]+/', secret_prefix)):
-        raise ConfigurationError('Use an absolute parameter prefix and a secret prefix, both ending in /')
+def validate_prefix(prefix):
+    if not re.fullmatch(r'/(?:[A-Za-z0-9_.-]+/)+', prefix):
+        raise ConfigurationError('Use an absolute parameter prefix ending in /')
 
 
-def cloud_values(bootstrap, reader=aws_json):
-    validate_prefixes(bootstrap['PROD_CONFIG_PREFIX'], bootstrap['PROD_SECRETS_PREFIX'])
+def parameter_values(bootstrap, reader=aws_json):
+    validate_prefix(bootstrap['PROD_CONFIG_PREFIX'])
     config, credentials = {}, {}
-    # Explicit names avoid broad ListSecrets/GetParametersByPath permissions. SSM
-    # supports ten names per request; every optional missing name is intentional.
-    names = {bootstrap['PROD_CONFIG_PREFIX'] + key: key for key in sorted(CONFIG_KEYS)}
+    names = {bootstrap['PROD_CONFIG_PREFIX'] + key: key for key in sorted(CONFIG_KEYS | SECRET_KEYS)}
     ordered = list(names)
     for offset in range(0, len(ordered), 10):
         requested = ordered[offset:offset + 10]
         response = reader(bootstrap, 'ssm', 'get-parameters', payload={
-            'Names': requested, 'WithDecryption': False,
+            'Names': requested, 'WithDecryption': True,
         })
         seen = set()
         for parameter in response.get('Parameters', []):
             name, value = parameter['Name'], parameter['Value']
-            if (name not in requested or name in seen or parameter.get('Type') != 'String'
+            if (name not in requested or name in seen or parameter.get('Type') != parameter_type(name)
                     or not isinstance(value, str) or not value or '\x00' in value):
                 raise ConfigurationError('Invalid production parameter response')
             seen.add(name)
-            config[names[name]] = value
+            target = credentials if names[name] in SECRET_KEYS else config
+            target[names[name]] = value
         missing = response.get('InvalidParameters', [])
         if len(missing) != len(set(missing)) or set(missing) != set(requested) - seen:
             raise ConfigurationError('Incomplete production parameter response')
-    for key in sorted(SECRET_KEYS):
-        name = bootstrap['PROD_SECRETS_PREFIX'] + key
-        try:
-            secret = reader(bootstrap, 'secretsmanager', 'get-secret-value', '--secret-id', name)
-        except StoreError as error:
-            if error.code != 'ResourceNotFoundException':
-                raise
-            continue
-        value = secret.get('SecretString')
-        if not isinstance(value, str) or not value or '\x00' in value or secret.get('Name') != name:
-            raise ConfigurationError(f'Invalid production secret: {key}')
-        credentials[key] = value
+    return config, credentials
+
+
+def cloud_values(bootstrap, reader=aws_json):
+    config, credentials = parameter_values(bootstrap, reader)
+    config = {key: value for key, value in config.items() if value != PLACEHOLDER}
+    credentials = {key: value for key, value in credentials.items() if value != PLACEHOLDER}
     validate_settings(config, credentials)
     return config, credentials
 
@@ -167,22 +166,18 @@ def validate_settings(config, credentials):
             raise ConfigurationError(f'Missing production setting: {key}')
     if config['APP_STAGE'] not in ('dev', 'test', 'prod'):
         raise ConfigurationError('APP_STAGE must be dev, test, or prod')
-    if credentials:
-        raise ConfigurationError('Memo uses existing provider secret references, not raw credentials')
+    if bool(credentials.get('TELEGRAM_BOT_TOKEN')) != bool(credentials.get('TELEGRAM_CHAT_ID')):
+        raise ConfigurationError('Configure both Telegram credentials or neither')
 
 
 def script_environment(bootstrap, inherited, reader=aws_json):
-    if bootstrap.get('PROD_CONFIG_PREFIX'):
-        if set(bootstrap) - LOCAL_KEYS:
-            raise ConfigurationError('Cloud mode requires a bootstrap-only .env.prod')
-        settings, credentials = cloud_values(bootstrap, reader)
-    else:
-        settings, credentials = bootstrap, {}
-        validate_settings(settings, credentials)
+    if not bootstrap.get('PROD_CONFIG_PREFIX') or set(bootstrap) - LOCAL_KEYS:
+        raise ConfigurationError('Production scripts require an SSM bootstrap')
+    settings, _ = cloud_values(bootstrap, reader)
     environment = {k: v for k, v in inherited.items() if k not in CONFIG_KEYS | SECRET_KEYS}
-    environment.update({**DEFAULTS, **settings, **credentials,
+    environment.update({**DEFAULTS, **settings,
                         **{k: v for k, v in bootstrap.items() if k in LOCAL_KEYS},
-                        'AWS_PROFILE': bootstrap['AWS_PROJECT'], 'AWS_DEFAULT_REGION': bootstrap['AWS_REGION'],
+                        'AWS_PROFILE': bootstrap.get('AWS_PROFILE') or bootstrap['AWS_PROJECT'], 'AWS_DEFAULT_REGION': bootstrap['AWS_REGION'],
                         'AWS_REGION': bootstrap['AWS_REGION']})
     # Production jobs use stack-owned resources, never inherited local SQLite or DynamoDB.
     response = reader(bootstrap, 'cloudformation', 'describe-stacks', payload={'StackName': bootstrap['AWS_STACK']})
@@ -201,39 +196,54 @@ def script_environment(bootstrap, inherited, reader=aws_json):
     return environment
 
 
-def migrate(path, parameter_prefix, secret_prefix, apply=False, reader=aws_json):
+def migrate(path, parameter_prefix, secret_prefix=None, apply=False, reader=aws_json, *, fill_missing=False, profile=None):
+    original = Path(path).read_bytes()
     values = bootstrap_values(path)
     if values.get('PROD_CONFIG_PREFIX'):
         raise ConfigurationError('Configuration is already in cloud mode')
     unknown = set(values) - LOCAL_KEYS - CONFIG_KEYS - SECRET_KEYS
     if unknown:
         raise ConfigurationError('Classify these keys before migration: ' + ', '.join(sorted(unknown)))
-    validate_prefixes(parameter_prefix, secret_prefix)
+    validate_prefix(parameter_prefix)
+    if profile:
+        values['AWS_PROFILE'] = profile
+    if fill_missing:
+        for key in CONFIG_KEYS | SECRET_KEYS:
+            if not values.get(key):
+                values[key] = PLACEHOLDER
     config = {k: v for k, v in values.items() if k in CONFIG_KEYS and v}
     credentials = {k: v for k, v in values.items() if k in SECRET_KEYS and v}
-    validate_settings(config, credentials)
+    if not fill_missing:
+        validate_settings(config, credentials)
     for key, value in {**config, **credentials}.items():
-        limit = 4096 if key in CONFIG_KEYS else 65536
-        if len(value.encode()) > limit:
+        if len(value.encode()) > 4096:
             raise ConfigurationError(f'{key} exceeds its AWS record size limit')
     bootstrap = {k: v for k, v in values.items() if k in LOCAL_KEYS}
-    bootstrap.update(PROD_CONFIG_PREFIX=parameter_prefix, PROD_SECRETS_PREFIX=secret_prefix)
+    bootstrap.update(PROD_CONFIG_PREFIX=parameter_prefix, PROD_SECRET_STORE='ssm')
+    if apply:
+        existing_config, existing_secrets = parameter_values(bootstrap, reader)
+        for key, value in {**existing_config, **existing_secrets}.items():
+            if values.get(key) != value:
+                raise ConfigurationError(f'Existing parameter differs: {key}')
     for key in sorted(set(values) & (CONFIG_KEYS | SECRET_KEYS)):
-        service = 'secretsmanager' if key in SECRET_KEYS else 'ssm'
-        name = (secret_prefix if key in SECRET_KEYS else parameter_prefix) + key
+        service = 'ssm'
+        name = parameter_prefix + key
         action = 'ensure record' if values[key] else 'skip empty'
+        if values[key] == PLACEHOLDER:
+            action = 'ensure placeholder'
         if apply and values[key]:
             ensure_record(values, service, name, values[key], reader)
         print(json.dumps({'input': {'file': str(path), 'key': key}, 'output': {
-            'action': action, 'service': service, 'name': name, 'apply': apply,
+            'action': action, 'service': service, 'name': name, 'type': parameter_type(name), 'apply': apply,
         }}))
     if not apply:
         return
-    # Verify every record before removing any local value. Missing/empty optional
-    # settings are represented by absence, not sentinel strings or a JSON manifest.
-    actual_config, actual_credentials = cloud_values(bootstrap, reader)
+    # Verify raw records, including placeholders, before replacing the local file.
+    actual_config, actual_credentials = parameter_values(bootstrap, reader)
     if actual_config != config or actual_credentials != credentials:
         raise ConfigurationError('Readback differs; local production file has been preserved')
+    if Path(path).read_bytes() != original:
+        raise ConfigurationError('Local file changed during migration')
     write_bootstrap(path, bootstrap)
 
 
@@ -249,29 +259,27 @@ def write_bootstrap(path, bootstrap):
         Path(temporary).unlink(missing_ok=True)
 
 
-def relocate(path, parameter_prefix, secret_prefix, apply=False, reader=aws_json):
+def relocate(path, parameter_prefix, secret_prefix=None, apply=False, reader=aws_json):
     """Copy cloud records without overwriting values, then switch the bootstrap."""
     original = Path(path).read_bytes()
     bootstrap = bootstrap_values(path)
     if not bootstrap.get('PROD_CONFIG_PREFIX') or set(bootstrap) - LOCAL_KEYS:
         raise ConfigurationError('Relocation requires a bootstrap-only cloud configuration')
-    validate_prefixes(parameter_prefix, secret_prefix)
-    config, credentials = cloud_values(bootstrap, reader)
-    target = {**bootstrap, 'PROD_CONFIG_PREFIX': parameter_prefix, 'PROD_SECRETS_PREFIX': secret_prefix}
+    validate_prefix(parameter_prefix)
+    config, credentials = parameter_values(bootstrap, reader)
+    target = {**bootstrap, 'PROD_CONFIG_PREFIX': parameter_prefix, 'PROD_SECRET_STORE': 'ssm'}
     for key, value in sorted({**config, **credentials}.items()):
-        secret = key in SECRET_KEYS
-        service = 'secretsmanager' if secret else 'ssm'
-        prefix_key = 'PROD_SECRETS_PREFIX' if secret else 'PROD_CONFIG_PREFIX'
-        source_name, name = bootstrap[prefix_key] + key, target[prefix_key] + key
+        service = 'ssm'
+        source_name, name = bootstrap['PROD_CONFIG_PREFIX'] + key, parameter_prefix + key
         if apply and source_name != name:
             ensure_record(bootstrap, service, name, value, reader)
         print(json.dumps({'input': {'service': service, 'name': source_name}, 'output': {
             'action': 'keep record' if source_name == name else 'ensure record',
-            'name': name, 'apply': apply,
+            'name': name, 'type': parameter_type(name), 'apply': apply,
         }}))
     if not apply:
         return
-    actual_config, actual_credentials = cloud_values(target, reader)
+    actual_config, actual_credentials = parameter_values(target, reader)
     if actual_config != config or actual_credentials != credentials:
         raise ConfigurationError('Readback differs; original bootstrap has been preserved')
     if Path(path).read_bytes() != original:
@@ -279,24 +287,26 @@ def relocate(path, parameter_prefix, secret_prefix, apply=False, reader=aws_json
     write_bootstrap(path, target)
 
 
-def ensure_record(bootstrap, service, name, value, reader):
-    # Retry interrupted migrations without overwriting a record that differs.
-    if service == 'secretsmanager':
-        operation, payload = 'create-secret', {'Name': name, 'SecretString': value}
-        read_arguments, field = ('secretsmanager', 'get-secret-value', '--secret-id', name), 'SecretString'
-    else:
-        operation, payload = 'put-parameter', {'Name': name, 'Type': 'String', 'Value': value, 'Overwrite': False}
-        read_arguments, field = ('ssm', 'get-parameter', '--name', name), 'Value'
-    try:
-        reader(bootstrap, service, operation, payload=payload)
-    except StoreError as error:
-        if error.code not in ('ResourceExistsException', 'ParameterAlreadyExists'):
-            raise
-        response = reader(bootstrap, *read_arguments)
-        response = response['Parameter'] if service == 'ssm' else response
-        if response[field] != value or (service == 'ssm' and response.get('Type') != 'String'):
-            raise ConfigurationError('Existing record differs; local production file has been preserved') from None
+def parameter_type(name):
+    return 'SecureString' if name.rsplit('/', 1)[-1] in SECRET_KEYS else 'String'
 
+
+def ensure_record(bootstrap, service, name, value, reader):
+    kind = parameter_type(name)
+    try:
+        reader(bootstrap, service, 'put-parameter', payload={
+            'Name': name, 'Type': kind, 'Value': value, 'Overwrite': False, 'Tier': 'Standard',
+        })
+    except StoreError as error:
+        if error.code != 'ParameterAlreadyExists':
+            raise
+        if kind == 'SecureString':
+            response = reader(bootstrap, service, 'get-parameter', payload={'Name': name, 'WithDecryption': True})
+        else:
+            response = reader(bootstrap, service, 'get-parameter', '--name', name)
+        record = response['Parameter']
+        if record['Value'] != value or record.get('Type') != kind:
+            raise ConfigurationError('Existing parameter differs; local file preserved') from None
 
 
 def main(argv=None):
@@ -307,19 +317,24 @@ def main(argv=None):
     run.add_argument('command', nargs=argparse.REMAINDER)
     migration = subparsers.add_parser('migrate', help='Review a local-to-AWS migration (read-only by default)')
     migration.add_argument('--parameter-prefix', required=True)
-    migration.add_argument('--secret-prefix', required=True)
+    migration.add_argument('--secret-prefix', help=argparse.SUPPRESS)
+    migration.add_argument('--fill-missing', action='store_true', help='Create REPLACE_ME records for missing settings')
+    migration.add_argument('--profile', help='Use this AWS CLI profile and retain it in the verified bootstrap')
     migration.add_argument('--apply', action='store_true')
     relocation = subparsers.add_parser('relocate', help='Copy cloud records to new prefixes (read-only by default)')
     relocation.add_argument('--parameter-prefix', required=True)
-    relocation.add_argument('--secret-prefix', required=True)
+    relocation.add_argument('--secret-prefix', help=argparse.SUPPRESS)
     relocation.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     try:
         if args.mode in ('migrate', 'relocate'):
             from production_lock import production_lock
             with production_lock(args.env_file):
-                operation = migrate if args.mode == 'migrate' else relocate
-                operation(args.env_file, args.parameter_prefix, args.secret_prefix, args.apply)
+                if args.mode == 'migrate':
+                    migrate(args.env_file, args.parameter_prefix, args.secret_prefix, args.apply,
+                            fill_missing=args.fill_missing, profile=args.profile)
+                else:
+                    relocate(args.env_file, args.parameter_prefix, args.secret_prefix, args.apply)
             return 0
         command = args.command[1:] if args.command[:1] == ['--'] else args.command
         if not command:

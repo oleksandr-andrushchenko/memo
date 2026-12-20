@@ -1,7 +1,7 @@
 # Production configuration and worktrees
 
-Memo follows the deployment practices ported from SysDesPro. Current local
-`.env.prod` settings remain supported. Start from `.env.prod.example`, keep real
+Memo follows the deployment practices ported from SysDesPro. Production jobs and deployments
+require a bootstrap pointing to AWS Systems Manager Parameter Store. Start from `.env.prod.example`, keep real
 configuration untracked, and use `make deployment` (alias of `make deploy`).
 
 ## Shared deployment lock
@@ -27,34 +27,41 @@ Application CloudFormation deployments use the existing code bucket for template
 uploads, supporting templates beyond the inline size limit. The tooling does not
 create another template bucket.
 
-## Optional AWS configuration records
+## AWS Parameter Store
 
-By default, all deployment settings come from the explicit `.env.prod` file.
-Optionally migrate nonempty settings to individual SSM String parameters such as
-`/memo/prod/DOMAIN_NAME`. No manifest or aggregate JSON record is used. Existing
-Google secret ARNs remain references; raw credentials are not copied. Memo
-currently needs no new Secrets Manager records; the sibling's secret-prefix
-convention is retained for compatibility.
-
-Review without changing local or AWS configuration:
+Prepare the ignored `.env.prod` from `.env.prod.example` or use the existing
+local migration input. First-time setup does not require a CloudFormation stack.
+Review names and types without writing anything or contacting AWS.
 
 ```sh
 python3 scripts/production_config.py --env-file .env.prod migrate \
-  --parameter-prefix /memo/prod/ --secret-prefix memo/prod/
+  --parameter-prefix /memo/prod/ --fill-missing
 ```
 
-An explicitly requested application of that migration adds `--apply`. It creates
-records without overwriting existing values, verifies readback, then atomically
-replaces `.env.prod` with AWS profile/region/stack, namespace pointers and the
-existing generated API ZIP version. Conflicting records preserve the original
-file; an interrupted operation can be retried with matching records. Unknown keys
-require explicit classification in `scripts/production_config.py`.
+Append `--apply` for an authorized migration. Supply `--profile NAME` if the AWS
+CLI profile differs from `AWS_PROJECT`. The shared lock covers preflight,
+creation, decrypted readback and atomic bootstrap replacement. A conflicting
+record stops migration. Matching records can be reused after interruption.
+Each nonempty setting gets its own standard parameter, up to 4096 bytes.
+Credentials, notification destinations and the IP block list use SecureString.
+The Google provider JSON remains in Secrets Manager for Cognito. Only its ARN
+is a String parameter.
 
-Migration alone never deploys. Subsequent deployments read the current records;
-application requests do not. The deployment identity needs scoped SSM
-`GetParameters`; migration additionally needs `PutParameter` and `GetParameter`.
-Legacy configuration requires no new permissions. No record migration has been
-performed as part of this code change.
+`--fill-missing` creates `REPLACE_ME` for each unfilled key classified in
+`scripts/production_config.py`. Omit the flag to skip empty optional records
+and require complete mandatory settings during migration. Replace placeholder
+values in Parameter Store before use. Deployment requires real `AWS_OWNER`,
+`APP_STAGE`, `DOMAIN_NAME` and `HOSTED_ZONE_ID`. Optional placeholders are
+ignored. Configure both Telegram credentials together. The resulting bootstrap
+keeps AWS identity, region, stack, `PROD_CONFIG_PREFIX`, `PROD_SECRET_STORE=ssm`
+and the generated Lambda package version. Migration does not deploy anything.
+
+Migration needs scoped `ssm:GetParameters`, `ssm:GetParameter` and
+`ssm:PutParameter` plus appropriate key access. Deployment and maintenance
+read parameters under the shared lock. Only maintenance needs the application
+stack outputs. The Lambda role has read access to the four runtime parameters
+for Telegram and IP blocking. They load on cold start. Warm environments keep
+their settings until recycled. The browser receives none of these values.
 
 ## Isolated worktrees
 

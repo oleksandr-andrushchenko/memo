@@ -80,6 +80,10 @@ class Deployment:
                 raise ValueError("Cloud mode requires a bootstrap-only .env.prod")
             config, _ = cloud_values(bootstrap)
             self.settings = {**config, **bootstrap}
+        else:
+            from production_config import SECRET_KEYS
+            if not dry_run or set(self.settings) & SECRET_KEYS:
+                raise ValueError("Migrate production configuration to SSM before deploying")
         self.dry_run = dry_run
         self.invalidation_paths = []
         required = ("AWS_STACK", "AWS_PROJECT", "AWS_REGION", "AWS_OWNER", "APP_STAGE")
@@ -91,7 +95,7 @@ class Deployment:
         self.stack = self.settings["AWS_STACK"]
 
     def run(self, arguments, region=None, capture=False):
-        command = ["aws", *arguments, "--profile", self.settings["AWS_PROJECT"], "--region", region or self.settings["AWS_REGION"], "--no-cli-pager"]
+        command = ["aws", *arguments, "--profile", self.settings.get("AWS_PROFILE") or self.settings["AWS_PROJECT"], "--region", region or self.settings["AWS_REGION"], "--no-cli-pager"]
         if self.dry_run:
             print(json.dumps(command))
             return "dry-run-value"
@@ -144,7 +148,7 @@ class Deployment:
                 raise ValueError("Run make deploy-code-files first to upload a versioned Lambda ZIP")
             certificate = self.output(self.stack + "-cert", "CertificateArn", "us-east-1")
             bucket = self.output(self.stack + "-code", "CodeBucketName")
-            return self.deploy("cf.yml", self.stack, [f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}", f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
+            return self.deploy("cf.yml", self.stack, [f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}", f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
         if action == "upload-site":
             bucket = self.output(self.stack, "SiteBucketName")
             if not self.dry_run:
@@ -173,7 +177,7 @@ def main():
         # Login must work before cloud-mode configuration can be read.
         if args.action == "login":
             identity = bootstrap_values(args.env_file)
-            return subprocess.run(["aws", "login", "--profile", identity["AWS_PROJECT"], "--region", identity["AWS_REGION"], "--no-cli-pager"], check=True)
+            return subprocess.run(["aws", "login", "--profile", identity.get("AWS_PROFILE") or identity["AWS_PROJECT"], "--region", identity["AWS_REGION"], "--no-cli-pager"], check=True)
         if args.action == "invalidate":
             validate_invalidation_paths(args.paths)
         deployment = Deployment(args.env_file, args.dry_run)
