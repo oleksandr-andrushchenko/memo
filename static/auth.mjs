@@ -23,7 +23,9 @@ export class PendingActions {
     let keys;
     if (action.method === "POST" && action.path === "/api/items" && text(action.body.title, 160)
         && (action.body.details === undefined || typeof action.body.details === "string" && action.body.details.length <= 1000)) keys = ["title", "details"];
-    else if (action.method === "POST" && action.path === "/api/messages" && text(action.body.text, 500)) keys = ["text"];
+    else if (action.method === "POST" && action.path === "/api/messages" && text(action.body.text, 500)
+        && (action.body.reply_to === undefined || Number.isSafeInteger(action.body.reply_to) && action.body.reply_to > 0
+          || typeof action.body.reply_to === "string" && /^\d{16}#[a-f0-9]{32}$/.test(action.body.reply_to))) keys = ["text", "reply_to"];
     else if (action.method === "PUT" && /^\/api\/items\/[a-f0-9]{32}\/vote$/.test(action.path)
         && typeof action.body.supported === "boolean") keys = ["supported"];
     else if (action.method === "PUT" && action.path === "/api/profile" && text(action.body.name, 32)

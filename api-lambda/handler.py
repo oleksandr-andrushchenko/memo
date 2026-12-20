@@ -3,11 +3,13 @@
 import base64
 import io
 import json
-import logging
+import os
 from email.message import Message
+from ipaddress import ip_address
 from types import SimpleNamespace
 
 from app_config import config, create_store
+from memo.events import configure, logger, rejection, runtime_settings
 from memo.server import Handler
 from memo.store import Problem
 from memo.auth import Auth, SESSION_SECONDS
@@ -17,6 +19,7 @@ _store = None
 
 class LambdaRequest(Handler):
     def __init__(self, event, store, settings):
+        self.client_address = (event["requestContext"]["http"].get("sourceIp", ""), 0)
         self.command = event["requestContext"]["http"]["method"]
         self.path = event.get("rawPath", "/")
         if event.get("rawQueryString"):
@@ -24,6 +27,12 @@ class LambdaRequest(Handler):
         self.headers = Message()
         for key, value in event.get("headers", {}).items():
             self.headers[key] = value
+        self.source_addresses = [self.client_address[0]]
+        # Always enforce the gateway peer too, including on direct requests.
+        try:
+            self.source_addresses.append(str(ip_address(self.headers.get("X-Memo-Viewer-IP", ""))))
+        except ValueError:
+            pass
         if event.get("cookies"):
             self.headers["Cookie"] = "; ".join(event["cookies"])
         raw = event.get("body") or ""
@@ -34,6 +43,7 @@ class LambdaRequest(Handler):
         self.rfile = io.BytesIO(body)
         host = self.headers.get("Host", "")
         self.server = SimpleNamespace(store=store, config={**settings["site"], "mode": settings["app_stage"]}, allowed_hosts={host}, allowed_origin=settings["allowed_origin"], secure_cookies=True)
+        self.server.blocked = settings.get("blocked", ())
         self.server.auth = Auth(store, settings)
 
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
@@ -55,9 +65,10 @@ def handle_event(event, store, settings):
             raise Problem("Not found.", 404)
         request.dispatch()
     except Problem as error:
+        rejection(error.status)
         request.respond(error.status, {"error": str(error)})
     except Exception as error:
-        logging.error("API request failed (%s)", type(error).__name__)
+        logger.error("API request failed (%s)", type(error).__name__)
         request.respond(503, {"error": "The service is temporarily unavailable. Please retry."})
     return request.result
 
@@ -65,5 +76,10 @@ def handle_event(event, store, settings):
 def handler(event, context):
     global _store
     if _store is None:
-        _store = create_store(config)
+        try:
+            config["blocked"] = configure(runtime_settings(os.getenv("PROD_CONFIG_PREFIX", "")))
+            _store = create_store(config)
+        except Exception as error:
+            logger.error("Initialization failed (%s)", type(error).__name__)
+            return {"statusCode": 503, "body": json.dumps({"error": "Service unavailable."})}
     return handle_event(event, _store, config)

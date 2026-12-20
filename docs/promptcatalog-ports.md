@@ -1,3 +1,14 @@
+# PromptCatalog ports through December 15, 2026
+
+The October 15–December 15 review extended the earlier work below. Memo now uses
+encrypted SSM scalar parameters (`97f6dd0`), a Bootstrap account menu
+(`2c5579d`), mobile filter disclosure (`108f740`), request feedback (`028a025`),
+live search (`4b05008`), chat replies (`91afb5a`), temporary suspensions
+(`b0176fb`), IP blocking (`413f29d`) and indexed proposal pages (`069951f`).
+The browser and server emit separate events through one application logger,
+with optional Telegram forwarding. See [operations](../README.md#event-logging-and-moderation)
+and [configuration](production-configuration.md) for behavior and limitations.
+
 # PromptCatalog ports: October 22–November 22, 2026
 
 Reviewed 209 commits in `../promptcatalog-2` for the preceding month,

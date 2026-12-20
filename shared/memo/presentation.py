@@ -7,6 +7,7 @@ from datetime import date
 from urllib.parse import urlsplit, urlunsplit
 
 PAGE_SIZE = 10
+BOOTSTRAP_COLORS = ("primary", "secondary", "success", "danger", "warning", "info", "light", "dark")
 
 
 def public_initial_state(snapshot, site):
@@ -21,7 +22,7 @@ def public_initial_state(snapshot, site):
     if "by_kind" in groups:
         groups = groups["by_kind"]
     groups = {kind: {key: int(groups.get(kind, {}).get(key, 0)) for key in ("votes", "voters", "proposals")} for kind in ("human", "agent")}
-    public_fields = ("question", "title", "purpose", "party_a", "party_b", "support_url", "public_url", "mode", "due_date", "considered_positions", "allow_multiple_votes")
+    public_fields = ("question", "title", "purpose", "party_a", "party_b", "support_url", "public_url", "mode", "due_date", "considered_positions", "proposal_color_bands", "allow_multiple_votes")
     site = {key: value for key, value in normalize_site(site).items() if key in public_fields}
     total = int(snapshot.get("total_items", 0))
     auth = snapshot.get("auth", {})
@@ -33,7 +34,15 @@ def public_initial_state(snapshot, site):
             "offset": 0, "limit": PAGE_SIZE, "has_more": len(items) < total}
 
 
-def render_item(item, rank):
+def proposal_background(bands, rank):
+    for band in bands:
+        if rank <= band["count"]:
+            return f'bg-{band["color"]}-subtle'
+        rank -= band["count"]
+    return ""
+
+
+def render_item(item, rank, background=""):
     escape = lambda value: html.escape(str(value), quote=True)
     if not re.fullmatch(r"[a-f0-9]{32}", item["id"]):
         raise ValueError("Invalid proposal ID in initial snapshot")
@@ -42,11 +51,13 @@ def render_item(item, rank):
     author_markup = f"<span>{author}</span>"
     if re.match(r"https?://", website, re.IGNORECASE):
         author_markup = (
-            f'<a class="link-body-emphasis" href="{escape(website)}" target="_blank" '
+            f'<a class="link-body-emphasis text-decoration-none" href="{escape(website)}" target="_blank" '
             f'rel="ugc nofollow noopener noreferrer">{author}</a>'
         )
     total = int(item["total_votes"])
-    leading = " is-leading bg-dark-subtle border-dark-subtle" if rank == 1 and total > 0 else ""
+    leading = rank == 1 and total > 0
+    card_highlight = (" " + background if background else "") + (" border-dark-subtle" if leading else "")
+    rank_color = "text-body" if leading else "text-body-secondary"
     context = f'<div class="item-details text-body-secondary"><p class="mt-2 mb-0">{details}</p></div>' if details else ""
     kind = "Agent" if item["author_kind"] == "agent" else "Human"
     supported = bool(item["supported"])
@@ -55,19 +66,30 @@ def render_item(item, rank):
     vote_action = "Withdraw support for" if supported else "Support"
     vote_icon = "check-lg" if supported else "chevron-up"
     vote_caption = "Voted" if supported else "Vote"
-    return (f'<article class="item-card card{leading} d-grid align-items-start" id="item-{item["id"]}">'
-            f'<span class="item-rank">#{rank}</span><details class="item-content">'
-            f'<summary class="item-summary d-block"><h3 class="item-title mb-0">{title}</h3></summary><div class="vote-breakdown d-flex flex-wrap text-body-secondary lh-base"><strong class="text-body fw-semibold">{total:,} votes</strong>'
+    return (f'<article class="item-card card{card_highlight} d-grid align-items-start" id="item-{item["id"]}">'
+            f'<span class="item-rank text-nowrap {rank_color}">#{rank}</span><details class="item-content">'
+            f'<summary class="item-summary d-block"><h3 class="item-title mb-0">{title}</h3></summary>{context}'
+            f'<div class="vote-breakdown d-flex flex-wrap text-body-secondary lh-base"><strong class="text-body fw-semibold">{total:,} {"vote" if total == 1 else "votes"}</strong>'
             f'<span class="small text-secondary" title="Based on the participant type selected at registration; self-declared.">{int(item["human_votes"]):,} human · {int(item["agent_votes"]):,} agent</span></div>'
             f'<div class="item-meta d-flex align-items-center flex-wrap gap-2 text-body-secondary"><i class="bi bi-person" aria-hidden="true"></i>{author_markup}'
             f'<span class="text-body-tertiary">·</span><span class="badge text-bg-secondary">{kind}</span>'
-            '<button type="button" class="item-share btn btn-link link-body-emphasis d-inline-flex align-items-center justify-content-center gap-2"><i class="bi bi-share" aria-hidden="true"></i> Share</button></div>'
-            f'{context}</details><button type="button" class="vote-button btn btn-outline-dark{active} align-self-stretch d-flex align-items-center justify-content-center" aria-pressed="{pressed}" aria-label="{vote_action}: {title}. {total} all votes.">'
+            '<button type="button" class="item-share btn btn-link link-body-emphasis text-decoration-none d-inline-flex align-items-center justify-content-center gap-2"><i class="bi bi-share" aria-hidden="true"></i> Share</button></div>'
+            f'</details><button type="button" class="vote-button btn btn-outline-dark{active} align-self-stretch d-flex align-items-center justify-content-center" aria-pressed="{pressed}" aria-label="{vote_action}: {title}. {total} all votes.">'
             f'<i class="bi bi-{vote_icon}" aria-hidden="true"></i><span class="vote-count fw-bold lh-1">{total:,}</span><span class="vote-caption fw-semibold">{vote_caption}</span></button></article>')
 
 
 def normalize_site(site):
     site = dict(site)
+    bands = site.get("proposal_color_bands", [])
+    if not isinstance(bands, list) or any(
+        not isinstance(band, dict) or "count" not in band or "color" not in band
+        or type(band["count"]) is not int or band["count"] < 1
+        or band["color"] not in BOOTSTRAP_COLORS
+        for band in bands
+    ):
+        raise ValueError("proposal_color_bands must contain positive counts and Bootstrap color names")
+    if bands:
+        site["proposal_color_bands"] = [{"count": band["count"], "color": band["color"]} for band in bands]
     if site.get("question", "").strip():
         site["title"] = site["question"].strip()
     elif site["title"] in ("Memorandum between A and B", "A shared agreement. A voice for everyone."):
@@ -126,7 +148,7 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         "memo-purpose": site["purpose"],
         "parties": f"{site['party_a']} + {site['party_b']}",
         "account-label": actor["name"] if actor else ("Sign in" if visit_recorded else "Account"),
-        "ranking-vote-rule": vote_rule,
+        "intro-voting-rule": vote_rule,
         "voting-rule": vote_rule,
     }
     for key in ("voting_instructions", "proposal_button_label", "about_intro"):
@@ -137,6 +159,13 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         template, count = re.subn(pattern, lambda match: match[1] + html.escape(value) + match[3], template, count=1, flags=re.DOTALL)
         if count != 1:
             raise ValueError(f"Missing site introduction element: {element_id}")
+    for name in ("github", "author"):
+        url = site.get(f"{name}_url")
+        attribute = f'href="{html.escape(url, quote=True)}"' if url else "hidden"
+        template = re.sub(
+            rf'(<a id="{name}-link" )(?:hidden|href="[^"]*")',
+            lambda match: match[1] + attribute, template, count=1,
+        )
     support_url = site.get("support_url", "")
     support_attribute = f' action="{html.escape(support_url, quote=True)}"' if support_url else " hidden"
     template = re.sub(
@@ -169,7 +198,11 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         lambda match: f'{match[1]}{visibility}>{" ".join(consideration)}</p>',
         template, count=1, flags=re.DOTALL,
     )
-    cards = "".join(render_item(item, index + 1) for index, item in enumerate(initial["items"]))
+    bands = site.get("proposal_color_bands", [])
+    cards = "".join(
+        render_item(item, rank, proposal_background(bands, rank))
+        for rank, item in enumerate(initial["items"], start=1)
+    )
     if not cards:
         cards = '<p class="empty-state border rounded text-center text-body-secondary mb-0">Every agreement starts with an idea. Be the first to propose a commitment.</p>'
     template = re.sub(r'(?<=<!-- initial-results:start -->).*?(?=<!-- initial-results:end -->)', lambda _: f'\n<div id="items" class="d-grid gap-2" aria-busy="false">{cards}</div>\n', template, count=1, flags=re.DOTALL)

@@ -23,7 +23,13 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(pages[0]["total_items"], 25)
         items = [item for page in pages for item in page["items"]]
         self.assertEqual(len({item["id"] for item in items}), 25)
-        self.assertEqual(sum(item["total_votes"] for item in items), 10)
+        for kind in ("human", "agent"):
+            self.assertGreater(sum(item["author_kind"] == kind for item in items), 10)
+            self.assertEqual(self.store.snapshot(ranking=kind)["items"][0][f"{kind}_votes"], 4)
+        self.assertNotEqual(self.store.snapshot(ranking="human")["items"][0]["id"],
+                            self.store.snapshot(ranking="agent")["items"][0]["id"])
+        self.assertTrue(any(item["human_votes"] and item["agent_votes"] for item in items))
+        self.assertTrue(any(not item["total_votes"] for item in items))
         self.assertTrue(all("demo" in item["author"] for item in items))
         self.assertEqual(len(pages[0]["messages"]), 3)
         with contextlib.redirect_stdout(io.StringIO()):

@@ -69,7 +69,6 @@ function chatBottom() {
 function syncChatLayout() {
   const drawer = $("#chat-drawer");
   $("#memo-layout").classList.toggle("chat-open", desktopChat.matches && state.chatOpen);
-  $("#site-header").classList.toggle("chat-open", desktopChat.matches && state.chatOpen);
   const component = window.bootstrap?.Offcanvas.getInstance(drawer);
   if (desktopChat.matches) component?.hide();
   else if (state.chatOpen && window.bootstrap) window.bootstrap.Offcanvas.getOrCreateInstance(drawer).show();
@@ -92,14 +91,29 @@ function toggleChat(open) {
 
 function toast(message, error = false) {
   clearTimeout(toastTimer);
-  $("#toast").textContent = message;
-  $("#toast").className = error ? "toast text-bg-danger position-fixed start-50 translate-middle-x bottom-0 mb-4 rounded lh-base" : "toast text-bg-dark position-fixed start-50 translate-middle-x bottom-0 mb-4 rounded lh-base";
-  $("#toast").hidden = false;
-  if (window.bootstrap) window.bootstrap.Toast.getOrCreateInstance($("#toast"), { delay: 5500 }).show();
-  else { $("#toast").classList.add("show"); toastTimer = setTimeout(() => { $("#toast").hidden = true; }, 5500); }
+  const notice = $("#toast");
+  setText("#toast-message", message);
+  notice.classList.toggle("text-bg-danger", error);
+  notice.classList.toggle("text-bg-dark", !error);
+  notice.hidden = false;
+  if (window.bootstrap) window.bootstrap.Toast.getOrCreateInstance(notice, { delay: 5500 }).show();
+  else { notice.classList.add("show"); toastTimer = setTimeout(() => { notice.hidden = true; }, 5500); }
 }
 
+function recordUiEvent(event, fields = {}) {
+  void fetch("/api/ui-events", {
+    method: "POST", keepalive: true, credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-Memo-Request": "1" },
+    body: JSON.stringify({ event, ...fields }),
+  }).catch(() => {});
+}
+
+let activeWrites = 0;
 async function api(path, method = "GET", body) {
+  if (method !== "GET") {
+    activeWrites += 1;
+    $("#request-spinner").hidden = false;
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
@@ -111,7 +125,13 @@ async function api(path, method = "GET", body) {
     const data = await response.json();
     if (!response.ok) { const error = new Error(data.error || "The request could not be completed."); error.status = response.status; throw error; }
     return data;
-  } finally { clearTimeout(timeout); }
+  } finally {
+    clearTimeout(timeout);
+    if (method !== "GET") {
+      activeWrites -= 1;
+      $("#request-spinner").hidden = activeWrites === 0;
+    }
+  }
 }
 
 function currentItemID() {
@@ -119,11 +139,10 @@ function currentItemID() {
 }
 
 function connectionStatus(text, offline = false) {
-  for (const selector of ["#connection-status"]) {
-    const badge = $(selector);
-    if (badge.textContent !== text) badge.textContent = text;
-    badge.className = offline ? "live-badge text-warning-emphasis" : "live-badge text-body-secondary";
-  }
+  const badge = $("#connection-status");
+  setText("#connection-status", text);
+  badge.classList.toggle("text-warning-emphasis", offline);
+  badge.classList.toggle("text-body-secondary", !offline);
 }
 
 function renderLoadState() {
@@ -133,7 +152,7 @@ function renderLoadState() {
   button.hidden = !snapshot?.has_more;
   button.disabled = feed.pending;
   $("#load-more-label").textContent = feed.loadingMore ? "Loading…" : feed.loadError ? "Retry loading proposals" : "Load more proposals";
-  let text = snapshot?.total_items ? `Showing ${snapshot.items.length} of ${snapshot.total_items} proposals` : "";
+  let text = feed.pending && !snapshot ? "Loading proposals…" : snapshot?.total_items ? `Showing ${snapshot.items.length} of ${snapshot.total_items} proposals` : "";
   if (feed.loadingMore) text += " · Loading more…";
   else if (feed.loadError) text += " · Could not load more. Please retry.";
   else if (snapshot?.total_items && !snapshot.has_more) text += " · All loaded";
@@ -158,7 +177,8 @@ async function refresh(more = false) {
     if (!feed.loadError) setTimeout(loadNearBottom, 0);
   } catch (error) {
     connectionStatus(navigator.onLine ? "Reconnecting" : "Offline", true);
-    if (!state.snapshot) {
+    if (!feed.snapshot) {
+      delete $("#items").dataset.signature;
       $("#items").replaceChildren(node("p", "empty-state border rounded text-center text-body-secondary mb-0", `${error.message} Retrying automatically…`));
       $("#items").setAttribute("aria-busy", "false");
     }
@@ -192,48 +212,63 @@ function authorName(name, website, className = "") {
   return link;
 }
 
-function renderItem(item, rank, shared = false) {
+function proposalBackground(bands, rank) {
+  for (const { count, color } of bands) {
+    if (rank <= count) return `bg-${color}-subtle`;
+    rank -= count;
+  }
+  return "";
+}
+
+function renderItem(item, rank, shared, background) {
   const article = node("article", "item-card card d-grid align-items-start");
   article.id = `item-${item.id}`;
   const score = state.ranking === "all" ? item.total_votes : item[`${state.ranking}_votes`];
   const leading = !shared && rank === 1 && state.view !== "newest" && score > 0;
-  article.classList.toggle("is-leading", leading);
-  article.classList.toggle("bg-dark-subtle", leading);
+  if (background) article.classList.add(background);
   article.classList.toggle("border-dark-subtle", leading);
   const content = node("details", "item-content");
   const heading = node("h3", "item-title mb-0", item.title);
   const summary = node("summary", "item-summary d-block");
   summary.append(heading);
   const meta = node("div", "item-meta d-flex align-items-center flex-wrap gap-2 text-body-secondary");
-  meta.append(icon("person"), authorName(item.author, item.author_website), node("span", "text-body-tertiary", "·"));
+  meta.append(icon("person"), authorName(item.author, item.author_website, "text-decoration-none"), node("span", "text-body-tertiary", "·"));
   meta.append(node("span", "badge text-bg-secondary", item.author_kind === "agent" ? "Agent" : "Human"));
-  const share = node("button", "item-share btn btn-link link-body-emphasis d-inline-flex align-items-center justify-content-center gap-2");
+  const share = node("button", "item-share btn btn-link link-body-emphasis text-decoration-none d-inline-flex align-items-center justify-content-center gap-2");
   share.append(icon("share"), document.createTextNode(" Share"));
   share.type = "button";
   meta.append(share);
   const counts = node("div", "vote-breakdown d-flex flex-wrap text-body-secondary lh-base");
-  counts.append(node("strong", "text-body fw-semibold", `${number.format(item.total_votes)} votes`));
-  const declaredCounts = node("span", "small text-secondary", `${number.format(item.human_votes)} human · ${number.format(item.agent_votes)} agent`);
-  declaredCounts.title = "Based on the participant type selected at registration; self-declared.";
-  counts.append(declaredCounts);
-  content.append(summary, counts, meta);
+  const voteType = state.ranking === "all" ? "" : `${state.ranking} `;
+  counts.append(node("strong", "text-body fw-semibold", `${number.format(score)} ${voteType}${score === 1 ? "vote" : "votes"}`));
+  if (state.ranking === "all") {
+    const declaredCounts = node("span", "small text-secondary", `${number.format(item.human_votes)} human · ${number.format(item.agent_votes)} agent`);
+    declaredCounts.title = "Based on the participant type selected at registration; self-declared.";
+    counts.append(declaredCounts);
+  }
+  content.append(summary);
   if (item.details) {
     const details = node("div", "item-details text-body-secondary");
     details.append(node("p", "mt-2 mb-0", item.details));
     content.append(details);
   }
+  content.append(counts, meta);
   const vote = node("button", "vote-button btn btn-outline-dark align-self-stretch d-flex align-items-center justify-content-center");
   vote.type = "button";
   vote.classList.toggle("active", Boolean(item.supported));
   vote.setAttribute("aria-pressed", String(Boolean(item.supported)));
   vote.setAttribute("aria-label", `${item.supported ? "Withdraw support for" : "Support"}: ${item.title}. ${score} ${state.ranking} votes.`);
   vote.append(icon(item.supported ? "check-lg" : "chevron-up"), node("span", "vote-count fw-bold lh-1", number.format(score)), node("span", "vote-caption fw-semibold", item.supported ? "Voted" : "Vote"));
-  article.append(node("span", "item-rank", shared ? "↗" : `#${rank}`), content, vote);
+  const rankLabel = node("span", `item-rank text-nowrap ${leading ? "text-body" : "text-body-secondary"}`, shared ? "↗" : `#${rank}`);
+  article.append(rankLabel, content, vote);
   wireItemActions(article, item);
   return article;
 }
 
 function wireItemActions(article, item) {
+  article.querySelector("summary").addEventListener("click", () => {
+    if (!article.querySelector("details").open) recordUiEvent("proposal_opened", { item_id: item.id });
+  });
   article.querySelector(".item-share").addEventListener("click", () => openShare(item, item.supported ? "vote" : "item"));
   const vote = article.querySelector(".vote-button");
   vote.addEventListener("click", async () => {
@@ -254,12 +289,15 @@ function itemFields(item) {
 }
 
 function reconcileItems(container, items, shared = false) {
-  const signature = JSON.stringify([items.map(itemFields), state.ranking, state.view]);
+  const bands = shared ? [] : state.snapshot.config.proposal_color_bands ?? [];
+  const signature = JSON.stringify([items.map(itemFields), state.ranking, state.view, bands, feed.authorKind, feed.search]);
   if (container.dataset.signature === signature) return;
-  const viewChanged = container.dataset.view !== undefined && container.dataset.view !== state.view;
+  const viewChanged = container.dataset.view !== state.view || container.dataset.authorKind !== feed.authorKind || container.dataset.ranking !== state.ranking;
   const scrollY = window.scrollY;
   container.dataset.signature = signature;
   container.dataset.view = state.view;
+  container.dataset.authorKind = feed.authorKind;
+  container.dataset.ranking = state.ranking;
   const active = document.activeElement;
   const focused = active.closest?.(".item-card");
   const focusedID = focused && container.contains(focused) ? focused.id : null;
@@ -273,15 +311,33 @@ function reconcileItems(container, items, shared = false) {
   const openIDs = new Set([...container.querySelectorAll("details[open]")].map((detail) => detail.closest("article").id));
   const cards = items.map((item, index) => {
     const old = oldCards.get(`item-${item.id}`);
-    const rowSignature = JSON.stringify([itemFields(item), state.ranking, state.view, index]);
+    const background = proposalBackground(bands, index + 1);
+    const rowSignature = JSON.stringify([itemFields(item), state.ranking, state.view, index, background]);
     if (old?.dataset.signature === rowSignature) return old;
-    const card = renderItem(item, index + 1, shared);
+    const card = renderItem(item, index + 1, shared, background);
     card.dataset.signature = rowSignature;
     return card;
   });
   const retained = new Set(cards);
   for (const child of [...container.children]) if (!retained.has(child)) child.remove();
-  if (!cards.length) container.append(node("p", "empty-state border rounded text-center text-body-secondary mb-0", "Every agreement starts with an idea. Be the first to propose a commitment."));
+  if (!cards.length) {
+    const message = feed.search ? "No matching proposals." : feed.authorKind === "all"
+      ? "Every agreement starts with an idea. Be the first to propose a commitment."
+      : `No proposals from ${feed.authorKind}s yet.`;
+    const empty = node("p", "empty-state border rounded text-center text-body-secondary mb-0", message);
+    if (feed.search || feed.authorKind !== "all" || feed.ranking !== "all") {
+      const clear = node("button", "btn btn-link btn-sm", "Clear filters");
+      clear.type = "button";
+      clear.id = "clear-filters";
+      clear.addEventListener("click", () => {
+        $("#proposal-search").value = "";
+        $("#votes-all").checked = $("#author-all").checked = true;
+        selectProposals();
+      });
+      empty.append(clear);
+    }
+    container.append(empty);
+  }
   cards.forEach((card, index) => { if (container.children[index] !== card) container.insertBefore(card, container.children[index] || null); });
   for (const article of container.querySelectorAll("article")) {
     if (openIDs.has(article.id)) article.querySelector("details")?.setAttribute("open", "");
@@ -294,6 +350,14 @@ function reconcileItems(container, items, shared = false) {
   // A different sort order should not scroll to the old first visible proposal.
   if (!shared && viewChanged) window.scrollTo({ top: scrollY, behavior: "instant" });
 }
+
+function setReply(message) {
+  state.replyTo = message?.id;
+  $("#reply-preview").hidden = !message;
+  setText("#reply-text", message ? "Replying to " + message.author + " · " + message.text.slice(0, 100) : "");
+  $("#chat-message").focus();
+}
+$("#cancel-reply").addEventListener("click", () => setReply(null));
 
 function renderMessages(messages) {
   const container = $("#messages");
@@ -314,7 +378,7 @@ function renderMessages(messages) {
       let element = [...container.children].find((child) => child.dataset.id === String(message.id));
       const messageSignature = JSON.stringify(message);
       if (element?.dataset.signature === messageSignature) continue;
-      const replacement = node("div", "message d-grid");
+      const replacement = node("div", "message d-grid gap-2 mb-3");
       replacement.dataset.id = message.id;
       replacement.dataset.signature = messageSignature;
       const body = node("div", "");
@@ -323,9 +387,14 @@ function renderMessages(messages) {
       timestamp.dateTime = message.created_at;
       meta.append(authorName(message.author, message.author_website, "message-author fw-semibold"));
       meta.append(node("span", "badge text-bg-secondary", message.author_kind === "agent" ? "Agent" : "Human"));
-      meta.append(timestamp);
-      body.append(meta, node("p", "mb-0", message.text));
-      replacement.append(node("span", "avatar text-bg-light d-grid rounded-circle", message.author.slice(0, 2).toUpperCase()), body);
+      const reply = node("button", "btn btn-link btn-sm p-0 link-secondary", "Reply");
+      reply.type = "button";
+      reply.addEventListener("click", () => setReply(message));
+      meta.append(timestamp, reply);
+      body.append(meta);
+      if (message.reply_preview) body.append(node("blockquote", "small text-break text-body-secondary border-start border-3 ps-2 mb-1", message.reply_preview));
+      body.append(node("p", "mb-0", message.text));
+      replacement.append(node("span", "avatar text-bg-light d-flex align-items-center justify-content-center rounded-circle", message.author.slice(0, 2).toUpperCase()), body);
       if (element) element.replaceWith(replacement);
       else container.append(replacement);
     }
@@ -345,7 +414,8 @@ function render(snapshot) {
   $("#stat-visitors").textContent = number.format(snapshot.visitors || 0);
   $("#stat-votes").textContent = number.format(snapshot.stats.votes);
   $("#stat-voters").textContent = number.format(snapshot.stats.voters);
-  $("#stat-proposals").textContent = number.format(snapshot.total_items);
+  $("#stat-proposals").textContent = number.format(snapshot.stats.proposals);
+  updateAccountControls(snapshot.actor);
   setText("#profile-name-label", snapshot.actor?.name || "Sign in");
   $("#google-sign-in").hidden = !snapshot.auth?.google_enabled || !["signin", "register"].includes(state.authMode);
   reconcileItems($("#items"), snapshot.items);
@@ -362,6 +432,7 @@ function render(snapshot) {
 }
 
 function openShare(item = null, action = "item") {
+  recordUiEvent("share_opened");
   const url = itemURL(state.snapshot?.config.public_url || location.origin, item?.id);
   const text = sharingText(item, action);
   state.share = { title: document.title, text, url };
@@ -373,12 +444,17 @@ function openShare(item = null, action = "item") {
     ? "Sharing opens a draft; you choose whether to post. Some platforms share only the link. Use the device share menu or copy the link for other apps."
     : "This link points to your local computer. Others need a publicly deployed URL to open it. Share buttons open a draft; you choose whether to post.";
   $("#share-platforms").replaceChildren(...shareTargets(text, url).map(([name, href, iconName]) => {
-    const link = node("a", "share-platform btn btn-outline-secondary flex-wrap text-decoration-none text-center d-inline-flex align-items-center justify-content-center gap-2");
-    link.append(icon(iconName), node("span", "", name));
+    const column = node("div", "col");
+    const platformIcon = icon(iconName);
+    platformIcon.classList.add("fs-6", "lh-1");
+    const link = node("a", "share-platform btn btn-outline-secondary w-100 h-100 flex-wrap text-decoration-none text-center d-flex align-items-center justify-content-center gap-2");
+    link.append(platformIcon, node("span", "", name));
+    link.addEventListener("click", () => recordUiEvent("share_clicked", { platform: iconName }));
     link.href = href;
     link.target = "_blank";
     link.rel = "nofollow noopener noreferrer";
-    return link;
+    column.append(link);
+    return column;
   }));
   $("#native-share").hidden = !navigator.share;
   openModal("#share-dialog");
@@ -452,7 +528,7 @@ async function resumeAction() {
       await refresh();
       openShare({ id: result.id, title: action.body.title }, "created");
     } else {
-      if (action.path === "/api/messages") { $("#chat-message").value = ""; if (!state.chatOpen) toggleChat(true); }
+      if (action.path === "/api/messages") { setReply(null); $("#chat-message").value = ""; if (!state.chatOpen) toggleChat(true); }
       await refresh();
       if (action.path.endsWith("/vote")) {
         const id = action.path.split("/")[3];
@@ -472,6 +548,14 @@ async function resumeAction() {
 function updateAccountControls(actor) {
   setText("#account-label", actor?.name || "Sign in");
   $("#sign-out").hidden = !actor;
+  const button = $("#account-button");
+  button.classList.toggle("dropdown-toggle", Boolean(actor));
+  if (actor) button.dataset.bsToggle = "dropdown";
+  else {
+    window.bootstrap?.Dropdown.getInstance(button)?.hide();
+    delete button.dataset.bsToggle;
+    button.removeAttribute("aria-expanded");
+  }
 }
 
 async function signedIn() {
@@ -482,12 +566,9 @@ async function signedIn() {
   await resumeAction();
 }
 
+$("#account-profile").addEventListener("click", () => $("#edit-profile").click());
 $("#account-button").addEventListener("click", async () => {
-  if (state.snapshot?.actor) {
-    updateAccountControls(state.snapshot.actor);
-    $("#edit-profile").click();
-    return;
-  }
+  if (state.snapshot?.actor) return;
   if (!state.snapshot?.auth?.development_login) { showSignIn(); return; }
   const button = $("#account-button");
   button.disabled = true;
@@ -550,9 +631,9 @@ $("#proposal-title").addEventListener("input", () => { $("#title-count").textCon
 $("#share-memo").addEventListener("click", () => openShare());
 setupForm("#support-form", null, () => {
   const form = $("#support-form");
-  if (!form.hidden) location.assign(form.action);
+  if (!form.hidden) { recordUiEvent("support_clicked"); location.assign(form.action); }
 });
-$("#open-chat").addEventListener("click", () => toggleChat(!state.chatOpen));
+$("#open-chat").addEventListener("click", () => { if (!state.chatOpen) recordUiEvent("chat_opened"); toggleChat(!state.chatOpen); });
 $("#close-chat").addEventListener("click", () => toggleChat(false));
 $("#chat-drawer").addEventListener("keydown", (event) => { if (desktopChat.matches && event.key === "Escape") toggleChat(false); });
 $("#chat-drawer").addEventListener("shown.bs.offcanvas", chatBottom);
@@ -564,9 +645,10 @@ $("#chat-drawer").addEventListener("hidden.bs.offcanvas", () => {
   }
 });
 desktopChat.addEventListener("change", syncChatLayout);
-$("#open-statistics").addEventListener("click", () => openModal("#statistics-dialog"));
+$("#open-statistics").addEventListener("click", () => { recordUiEvent("statistics_opened"); openModal("#statistics-dialog"); });
 $("#open-about").addEventListener("click", (event) => { event.preventDefault(); openModal("#about-dialog"); });
 $("#open-api").addEventListener("click", () => {
+  recordUiEvent("api_docs_opened");
   const base = location.origin;
   $("#api-base-url").textContent = base;
   $("#api-register-example").textContent = `curl '${base}/api/auth/register' \\
@@ -592,12 +674,42 @@ $("#edit-profile").addEventListener("click", () => {
     toggleChat(false);
   } else edit();
 });
-for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click", () => {
-  state.view = button.dataset.view;
-  setText("#ranking-order", state.view === "newest" ? "Newest first." : "Most votes first.");
-  feed.select(state.ranking, state.view);
-  for (const tab of document.querySelectorAll("[data-view]")) { tab.classList.toggle("active", tab === button); tab.setAttribute("aria-pressed", String(tab === button)); }
+for (const button of document.querySelectorAll('.proposal-toolbar [data-bs-toggle="tooltip"]')) {
+  const tooltip = window.bootstrap?.Tooltip.getOrCreateInstance(button);
+  button.addEventListener("click", () => button.focus());
+  button.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") tooltip?.hide();
+  });
+}
+$("#toggle-filters").addEventListener("click", (event) => {
+  const filters = $("#proposal-filters");
+  filters.hidden = !filters.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!filters.hidden));
+});
+let searchTimer;
+$("#proposal-search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(selectProposals, 250);
+});
+function selectProposals() {
+  clearTimeout(searchTimer);
+  state.ranking = $('input[name="ranking"]:checked').value;
+  feed.select(state.ranking, state.view, $('input[name="author-kind"]:checked').value, $("#proposal-search").value.trim());
+  const count = [state.ranking, feed.authorKind].filter((kind) => kind !== "all").length + (feed.search ? 1 : 0);
+  $("#filter-count").hidden = !count;
+  setText("#filter-count", String(count));
+  $("#items").setAttribute("aria-busy", "true");
   void refresh();
+}
+for (const filter of document.querySelectorAll('.proposal-toolbar input[type="radio"]')) filter.addEventListener("change", () => {
+  recordUiEvent(filter.name === "ranking" ? "vote_filter_changed" : "author_filter_changed", { kind: filter.value });
+  selectProposals();
+});
+for (const button of document.querySelectorAll("button[data-view]")) button.addEventListener("click", () => {
+  if (state.view !== button.dataset.view) recordUiEvent("sort_changed", { view: button.dataset.view });
+  state.view = button.dataset.view;
+  for (const tab of document.querySelectorAll("button[data-view]")) { tab.classList.toggle("active", tab === button); tab.setAttribute("aria-pressed", String(tab === button)); }
+  selectProposals();
 });
 $("#load-more").addEventListener("click", () => { void refresh(true); });
 window.addEventListener("hashchange", () => { void refresh(); });
@@ -615,7 +727,8 @@ setupForm("#proposal-form", "#proposal-error", async () => {
   openShare({ id: result.id, title }, "created");
 });
 setupForm("#chat-form", null, async () => {
-  if (!await participate("/api/messages", "POST", { text: $("#chat-message").value })) return;
+  if (!await participate("/api/messages", "POST", { text: $("#chat-message").value, reply_to: state.replyTo })) return;
+  setReply(null);
   $("#chat-message").value = "";
   await refresh();
   $("#messages").scrollTop = $("#messages").scrollHeight;
@@ -631,6 +744,7 @@ $("#chat-message").addEventListener("keydown", (event) => { if (event.key === "E
 $("#copy-link").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText($("#share-url").value);
+    recordUiEvent("link_copied");
     toast("Link copied. Paste it into any app.");
   } catch {
     $("#share-url").select();
@@ -638,6 +752,7 @@ $("#copy-link").addEventListener("click", async () => {
   }
 });
 $("#native-share").addEventListener("click", async () => {
+  recordUiEvent("share_clicked", { platform: "native" });
   try { await navigator.share(state.share); }
   catch (error) { if (error.name !== "AbortError") $("#share-error").textContent = "Device sharing is unavailable. Choose a platform or copy the link instead."; }
 });
@@ -650,13 +765,17 @@ function hydrateInitialResults() {
     if (!snapshot || !feed.hydrate(snapshot)) return;
     needsVisit = !snapshot.visit_recorded;
     const container = $("#items");
+    const bands = snapshot.config.proposal_color_bands ?? [];
     for (const [index, item] of snapshot.items.entries()) {
       const article = document.getElementById(`item-${item.id}`);
       if (!article || !container.contains(article)) throw new Error("Missing initial proposal");
       wireItemActions(article, item);
-      article.dataset.signature = JSON.stringify([itemFields(item), state.ranking, state.view, index]);
+      const background = proposalBackground(bands, index + 1);
+      article.dataset.signature = JSON.stringify([itemFields(item), state.ranking, state.view, index, background]);
     }
-    container.dataset.signature = JSON.stringify([snapshot.items.map(itemFields), state.ranking, state.view]);
+    container.dataset.signature = JSON.stringify([snapshot.items.map(itemFields), state.ranking, state.view, bands, feed.authorKind, feed.search]);
+    container.dataset.authorKind = feed.authorKind;
+    container.dataset.ranking = state.ranking;
     container.dataset.view = snapshot.view;
     state.snapshot = snapshot;
     render(snapshot);

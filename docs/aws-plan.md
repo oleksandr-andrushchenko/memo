@@ -3,7 +3,7 @@
 ## Implemented structure
 
 The project follows `promptcatalog`, `examme`, and `sysdespro`: local `.env`,
-explicit deployment `.env.prod`, isolated `.env.test`/Compose tests, scripts tools,
+an ignored `.env.prod` bootstrap for AWS Parameter Store, isolated `.env.test`/Compose tests, scripts tools,
 CloudFormation templates, and `make up`, `make tests`, `make deploy-*` commands.
 No neighboring repository is modified. Existing AGENTS.md is preserved.
 
@@ -14,8 +14,8 @@ are never cached. Both origins use one public domain and same-origin browser
 requests. Lambda sessions use HttpOnly, Secure, SameSite cookies.
 
 `shared/memo/dynamo_store.py` is used by Compose and Lambda. Conditional
-transactions update the canonical vote, item counters, and participant's active
-vote count together. Profile and proposal directories support consistent
+transactions update each vote, item counters, participant vote count and sorted
+ranking entries together. New tables initialize the index on first use. Profile and proposal directories support consistent
 enumeration without scanning token/rate-limit records. Only token hashes are
 stored. `cf.yml` is the source for the local table schema.
 
@@ -23,7 +23,9 @@ stored. `cf.yml` is the source for the local table schema.
 allowlist and a content-derived version; `cf-cert.yml` creates a DNS-validated
 certificate in us-east-1. Main infrastructure retains DynamoDB and the site
 bucket, enables database point-in-time recovery and TTL, and scopes the Lambda
-role to its table and log group.
+role to its table, log group and four named runtime parameters. CloudFront sets
+the viewer address on API requests for the IP block list. See
+[production configuration](production-configuration.md) for bootstrap setup.
 
 ## Verification boundaries
 
@@ -43,10 +45,10 @@ explicit in the handoff.
 - Confirmed account authentication is implemented with local test email and
   production Cognito/Google. Validate real provider configuration, session policies,
   account abuse controls, and operational revocation in an AWS development stack.
-- Add moderation controls, retention/privacy settings, budget alerts, application
+- Review temporary bans, IP blocking, retention/privacy settings, budget alerts, application
   metrics, and recovery drills. Configure real support-provider links.
-- Replace full-catalog snapshot aggregation with indexed/materialized rankings
-  and cached public snapshots. Keep personal vote state out of shared caches.
+- Measure search and participant statistics costs as the catalog grows. Keep personal
+  vote state out of shared caches.
 - Shard counters for highly popular proposals. Make projection consumers
   retry-safe, version snapshots, and reconcile against canonical vote records.
 - Introduce DynamoDB Streams and AppSync Events for managed WebSocket chat and

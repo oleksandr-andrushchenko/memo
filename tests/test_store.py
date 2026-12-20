@@ -16,6 +16,19 @@ class StoreTests(unittest.TestCase):
         self.agent, self.agent_token = self.store.create_actor("agent", "Helper")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
 
+    def test_reply_targets_and_search_before_pagination(self):
+        second = self.store.create_item(self.agent["id"], "Another title", "Straße 100%")
+        result = self.store.snapshot(search="STRASSE", limit=1)
+        self.assertEqual([item["id"] for item in result["items"]], [second])
+        self.assertEqual(result["total_items"], 1)
+        self.assertEqual(self.store.snapshot(search="%", author_kind="human")["total_items"], 0)
+        with self.assertRaises(Problem):
+            self.store.message(self.human["id"], "Invalid", "missing")
+        parent = self.store.message(self.human["id"], "Original")
+        self.store.message(self.agent["id"], "Reply", parent)
+        reply = self.store.snapshot()["messages"][-1]
+        self.assertEqual((reply["reply_to"], reply["reply_preview"]), (parent, "Original"))
+
     def test_duplicate_votes_are_idempotent_and_can_be_withdrawn(self):
         for _ in range(3):
             self.store.vote(self.human["id"], self.item, True)
@@ -39,6 +52,24 @@ class StoreTests(unittest.TestCase):
         for kind in ("human", "agent"):
             self.assertEqual(humans["stats"][kind], {"participants": 1, "voters": 1, "votes": 1, "proposals": 1})
         self.assertEqual(agents["items"][0]["supported"], 0)
+
+    def test_author_filter_precedes_pagination_and_keeps_combined_votes(self):
+        first = self.store.create_item(self.agent["id"], "Publish meeting notes each month.")
+        second = self.store.create_item(self.agent["id"], "Hold a public meeting each month.")
+        for actor in (self.human, self.agent):
+            self.store.vote(actor["id"], self.item, True)
+            self.store.vote(actor["id"], first, True)
+        page = self.store.snapshot(ranking="all", author_kind="agent", limit=1, item_id=self.item)
+        self.assertEqual((page["total_items"], page["has_more"]), (2, True))
+        self.assertEqual(page["items"][0]["id"], first)
+        self.assertEqual(page["items"][0]["total_votes"], 2)
+        self.assertEqual(page["shared_item"]["id"], self.item)
+        self.assertEqual(page["stats"]["human"]["proposals"], 1)
+        last = self.store.snapshot(ranking="all", author_kind="agent", offset=1, limit=1)
+        self.assertEqual([item["id"] for item in last["items"]], [second])
+        self.assertFalse(last["has_more"])
+        humans = self.store.snapshot(view="newest", author_kind="human")
+        self.assertEqual([item["id"] for item in humans["items"]], [self.item])
 
     def test_concurrent_duplicate_votes_count_once(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:

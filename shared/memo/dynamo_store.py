@@ -5,6 +5,7 @@ Directory records support consistent enumeration without full-table scans.
 """
 
 import hashlib
+import re
 import secrets
 import time
 import uuid
@@ -188,6 +189,45 @@ class DynamoStore:
                 raise Problem("Please slow down and try again shortly.", 429) from None
             raise
 
+    @staticmethod
+    def rank_keys(item, author, scores=("all", "human", "agent", "newest")):
+        identifier = item["pk"][5:]
+        for score in scores:
+            count = item["total_votes" if score == "all" else score + "_votes"] if score != "newest" else 0
+            key = f"{999999999999 - int(count):012d}#{item['created_at']}#{identifier}"
+            for group in ("all", author):
+                yield {"pk": f"RANK#{group}#{score}", "sk": key}
+
+    def index_actions(self, item, author):
+        rows = [{"pk": "DIRECTORY#items", "sk": item["pk"][5:], "author_kind": author},
+                *self.rank_keys(item, author)]
+        actions = [{"Put": {"TableName": self.table, "Item": self.encode(row)}} for row in rows]
+        actions.append({"Update": {
+            "TableName": self.table,
+            "Key": self.encode({"pk": "ACTOR#" + item["actor_id"], "sk": "PROFILE"}),
+            "UpdateExpression": "ADD proposal_count :one",
+            "ExpressionAttributeValues": self.encode({":one": 1}),
+            "ConditionExpression": "attribute_exists(pk)",
+        }})
+        return actions
+
+    def backfill_rankings(self):
+        # Mark each directory entry in the same transaction as its rank keys.
+        for row in self.query("DIRECTORY#items"):
+            if "author_kind" in row:
+                continue
+            item = self.get("ITEM#" + row["sk"], "ITEM")
+            author = self.actor_by_id(item["actor_id"])["kind"]
+            actions = self.index_actions(item, author)
+            actions.append({"Update": {
+                "TableName": self.table, "Key": self.encode({"pk": item["pk"], "sk": "ITEM"}),
+                "UpdateExpression": "SET author_kind=:kind",
+                "ConditionExpression": "human_votes=:h AND agent_votes=:a AND attribute_not_exists(author_kind)",
+                "ExpressionAttributeValues": self.encode({":h": item["human_votes"], ":a": item["agent_votes"], ":kind": author}),
+            }})
+            self.client.transact_write_items(TransactItems=actions)
+        self.client.put_item(TableName=self.table, Item=self.encode({"pk": "RANK#meta", "sk": "ready"}))
+
     def create_item(self, actor_id, title, details=""):
         title = clean_text(title, "Proposal", 160, minimum=5)
         details = clean_text(details, "Details", 1000, minimum=0)
@@ -196,7 +236,11 @@ class DynamoStore:
         record = {"pk": f"ITEM#{item_id}", "sk": "ITEM", "actor_id": actor_id, "title": title, "created_at": now(), "human_votes": 0, "agent_votes": 0, "total_votes": 0}
         if details:
             record["details"] = details
-        self.client.transact_write_items(TransactItems=[self.put_action(record), self.put_action({"pk": "DIRECTORY#items", "sk": item_id})])
+        record["author_kind"] = self.actor_by_id(actor_id)["kind"]
+        actions = [self.put_action(record), *self.index_actions(record, record["author_kind"])]
+        if not self.query("DIRECTORY#items", limit=1):
+            actions.append({"Put": {"TableName": self.table, "Item": self.encode({"pk": "RANK#meta", "sk": "ready"})}})
+        self.client.transact_write_items(TransactItems=actions)
         return item_id
 
     def vote(self, actor_id, item_id, supported, *, allow_multiple_votes=True):
@@ -219,22 +263,33 @@ class DynamoStore:
         for attempt in range(5):
             if bool(self.get(**vote_key)) == supported:
                 return
+            if attempt:
+                item = self.get(f"ITEM#{item_id}", "ITEM")
             vote_action = self.put_action({**vote_key, "created_at": now()}) if supported else {"Delete": {"TableName": self.table, "Key": self.encode(vote_key), "ConditionExpression": "attribute_exists(pk)"}}
             actions = [vote_action, {"Update": {
                 "TableName": self.table, "Key": self.encode({"pk": f"ITEM#{item_id}", "sk": "ITEM"}),
                 "UpdateExpression": "ADD #count :delta, total_votes :delta",
                 "ExpressionAttributeNames": {"#count": f"{actor['kind']}_votes"},
-                "ExpressionAttributeValues": self.encode({":delta": delta}),
-                "ConditionExpression": "attribute_exists(pk)",
+                "ExpressionAttributeValues": self.encode({":delta": delta, ":h": item["human_votes"], ":a": item["agent_votes"]}),
+                "ConditionExpression": "human_votes=:h AND agent_votes=:a AND " + (
+                    "attribute_exists(author_kind)" if "author_kind" in item else "attribute_not_exists(author_kind)"),
             }}, {"Update": {
                 "TableName": self.table, "Key": self.encode(actor_key),
                 "UpdateExpression": "ADD active_votes :delta",
                 "ExpressionAttributeValues": self.encode(actor_values),
                 "ConditionExpression": actor_condition,
             }}]
+            if "author_kind" in item:
+                scores = ("all", actor["kind"])
+                updated = dict(item)
+                updated["total_votes"] += delta
+                updated[actor["kind"] + "_votes"] += delta
+                for key in self.rank_keys(item, item["author_kind"], scores):
+                    actions.append({"Delete": {"TableName": self.table, "Key": self.encode(key)}})
+                actions.extend(self.put_action(key) for key in self.rank_keys(updated, item["author_kind"], scores))
             try:
                 self.client.transact_write_items(TransactItems=actions)
-                return
+                return True
             except ClientError as error:
                 if error.response["Error"]["Code"] not in ("TransactionCanceledException", "TransactionConflictException"):
                     raise
@@ -248,8 +303,14 @@ class DynamoStore:
         if bool(self.get(**vote_key)) != supported:
             raise Problem("The vote could not be saved. Please retry.", 503)
 
-    def message(self, actor_id, text):
+    def message(self, actor_id, text, reply_to=None):
         text = clean_text(text, "Message", 500)
+        preview = None
+        if reply_to is not None:
+            parent = self.get("CHAT#main", reply_to) if isinstance(reply_to, str) and re.fullmatch(r"[0-9]{16}#[0-9a-f]{32}", reply_to) else None
+            if not parent:
+                raise Problem("Unknown reply target.")
+            preview = parent["text"][:100]
         self.rate_limit(actor_id, "chat", 20)
         stamp = int(time.time() * 1000)
         try:
@@ -264,10 +325,13 @@ class DynamoStore:
                 raise Problem("Please slow down and try again shortly.", 429) from None
             raise
         message_id = f"{stamp:016d}#{uuid.uuid4().hex}"
-        self.client.put_item(TableName=self.table, Item=self.encode({"pk": "CHAT#main", "sk": message_id, "actor_id": actor_id, "text": text, "created_at": now()}))
+        self.client.put_item(TableName=self.table, Item=self.encode({"pk": "CHAT#main", "sk": message_id, "reply_to": reply_to, "reply_preview": preview, "actor_id": actor_id, "text": text, "created_at": now()}))
         return message_id
 
-    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10):
+    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search=""):
+        search = clean_text(search, "Search", 100, minimum=0).casefold()
+        if author_kind not in ("all", "human", "agent"):
+            raise Problem("Unknown proposal author type.")
         if ranking not in ("human", "agent", "all") or view not in ("top", "newest", "all"):
             raise Problem("Unknown proposal view or ranking.")
         if not isinstance(offset, int) or not 0 <= offset <= 1_000_000:
@@ -276,14 +340,26 @@ class DynamoStore:
             raise Problem("Page size must be between 1 and 1000.")
         actors = self.batch([{"pk": f"ACTOR#{row['sk']}", "sk": "PROFILE"} for row in self.query("DIRECTORY#actors")])
         actor_map = {row["pk"].removeprefix("ACTOR#"): row for row in actors}
-        records = self.batch([{"pk": f"ITEM#{row['sk']}", "sk": "ITEM"} for row in self.query("DIRECTORY#items")])
+        indexed = not search and self.get("RANK#meta", "ready") is not None
+        if indexed:
+            score = "newest" if view == "newest" else ranking
+            rows = self.query(f"RANK#{author_kind}#{score}", limit=offset + limit, reverse=view == "newest")
+            page = {row["sk"].rsplit("#", 1)[1] for row in rows[offset:]}
+            ids = page | ({item_id} if item_id and len(item_id) == 32 else set())
+        else:
+            ids = {row["sk"] for row in self.query("DIRECTORY#items")}
+        records = self.batch([{"pk": f"ITEM#{identifier}", "sk": "ITEM"} for identifier in ids])
         my_votes = {row["sk"].removeprefix("VOTE#") for row in self.query(f"ACTOR#{actor_id}", prefix="VOTE#")} if actor_id else set()
         items = []
+        shared = None
         stats = {kind: {"participants": 0, "voters": 0, "votes": 0, "proposals": 0} for kind in ("human", "agent")}
         for actor in actors:
             group = stats[actor["kind"]]
             group["participants"] += 1
             group["voters"] += int(actor.get("active_votes", 0) > 0)
+            group["votes"] += int(actor.get("active_votes", 0))
+            if indexed:
+                group["proposals"] += int(actor.get("proposal_count", 0))
         for record in records:
             author = actor_map.get(record["actor_id"]) or self.get(f"ACTOR#{record['actor_id']}", "PROFILE")
             identifier = record["pk"].removeprefix("ITEM#")
@@ -291,10 +367,17 @@ class DynamoStore:
             item["author_website"] = author.get("website_url", "")
             for kind in ("human", "agent"):
                 item[f"{kind}_votes"] = int(record[f"{kind}_votes"])
-                stats[kind]["votes"] += item[f"{kind}_votes"]
             item["total_votes"] = item["human_votes"] + item["agent_votes"]
-            stats[author["kind"]]["proposals"] += 1
-            items.append(item)
+            if not indexed:
+                stats[author["kind"]]["proposals"] += 1
+            if identifier == item_id:
+                shared = item
+            if indexed and identifier not in page:
+                continue
+            if search and search not in item["title"].casefold() and search not in item["details"].casefold():
+                continue
+            if author_kind in ("all", author["kind"]):
+                items.append(item)
         if view == "newest":
             items.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
         else:
@@ -303,5 +386,9 @@ class DynamoStore:
         messages = []
         for record in reversed(self.query("CHAT#main", limit=60, reverse=True)):
             author = actor_map.get(record["actor_id"]) or self.get(f"ACTOR#{record['actor_id']}", "PROFILE")
-            messages.append({"id": record["sk"], "author": author["name"], "author_kind": author["kind"], "author_website": author.get("website_url", ""), "text": record["text"], "created_at": record["created_at"]})
-        return {"items": items[offset:offset + limit], "shared_item": next((item for item in items if item["id"] == item_id), None), "stats": stats, "messages": messages, "total_items": len(items), "visitors": len(self.query("DIRECTORY#visitors")), "ranking": ranking, "view": view, "offset": offset, "limit": limit, "has_more": offset + limit < len(items), "updated_at": now()}
+            messages.append({"id": record["sk"], "reply_to": record.get("reply_to"), "reply_preview": record.get("reply_preview"), "author": author["name"], "author_kind": author["kind"], "author_website": author.get("website_url", ""), "text": record["text"], "created_at": record["created_at"]})
+        total = sum(group["proposals"] for kind, group in stats.items() if author_kind in ("all", kind)) if indexed else len(items)
+        return {"items": items if indexed else items[offset:offset + limit], "shared_item": shared, "stats": stats, "messages": messages,
+                "total_items": total, "visitors": len(self.query("DIRECTORY#visitors")), "ranking": ranking,
+                "view": view, "author_kind": author_kind, "offset": offset, "limit": limit,
+                "has_more": offset + limit < total, "updated_at": now()}

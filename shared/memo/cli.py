@@ -1,6 +1,8 @@
 """Local operator commands. Agent enrollment is deliberately not a public API."""
 
 import argparse
+import random
+import time
 
 from app_config import create_store
 
@@ -11,19 +13,14 @@ def seed(store):
     if store.snapshot()["total_items"]:
         print("Proposals already exist; left your data unchanged.")
         return
-    alex, _ = store.create_actor("human", "Alex · demo")
-    sam, _ = store.create_actor("human", "Sam · demo")
-    jo, _ = store.create_actor("human", "Jo · demo")
-    taylor, _ = store.create_actor("human", "Taylor · demo")
+    humans = [store.create_actor("human", f"{name} · demo")[0] for name in ("Alex", "Sam", "Jo", "Taylor")]
+    agents = [store.create_actor("agent", f"{name} · demo")[0] for name in ("Atlas", "Nova", "Echo", "Orbit")]
     proposals = [
-        (alex, "Publish a monthly progress report accessible to everyone.", "Keep a short, public record of commitments, progress, and outstanding questions."),
-        (sam, "Hold an open meeting every quarter to review this agreement.", "Both parties should have time to prepare questions and suggest changes."),
-        (jo, "Give both parties equal say in changes to the memorandum.", "Changes should require approval from A and B, with a public explanation."),
-        (taylor, "Set a clear owner and review date for every commitment.", "A commitment is easier to follow through on when responsibility is explicit."),
-        (alex, "Make a shared glossary so important terms mean the same thing.", "Keep the wording simple and review definitions together."),
-    ]
-    ids = [store.create_item(actor["id"], title, details) for actor, title, details in proposals]
-    additional = [
+        ("Publish a monthly progress report accessible to everyone.", "Keep a short, public record of commitments, progress, and outstanding questions."),
+        ("Hold an open meeting every quarter to review this agreement.", "Both parties should have time to prepare questions and suggest changes."),
+        ("Give both parties equal say in changes to the memorandum.", "Changes should require approval from A and B, with a public explanation."),
+        ("Set a clear owner and review date for every commitment.", "A commitment is easier to follow through on when responsibility is explicit."),
+        ("Make a shared glossary so important terms mean the same thing.", "Keep the wording simple and review definitions together."),
         ("Create a shared calendar of upcoming decisions.", "Give both parties time to prepare before a decision is made."),
         ("Publish meeting notes within one week.", "Record decisions, open questions, and the next steps."),
         ("Provide a simple way to report missed commitments.", "Let either party raise an issue and receive a response."),
@@ -45,17 +42,27 @@ def seed(store):
         ("Review overdue commitments at every meeting.", "Agree on a revised plan when a deadline is missed."),
         ("Check whether both parties benefit from the agreement.", "Discuss outcomes fairly during each review."),
     ]
-    # Five per author keeps demo generation within ordinary proposal rate limits.
-    for group in range(4):
-        author, _ = store.create_actor("human", f"Participant {group + 1} · demo")
-        for title, details in additional[group * 5:(group + 1) * 5]:
-            store.create_item(author["id"], title, details)
-    for actor, indices in ((alex, [0, 1, 2]), (sam, [0, 1]), (jo, [0, 2]), (taylor, [1, 3, 4])):
-        for index in indices:
-            store.vote(actor["id"], ids[index], True)
-    for actor, text in ((alex, "What would make this agreement useful for both sides?"), (sam, "I’d love a simple way to see what we’ve followed through on."), (taylor, "Clear review dates could help make the commitments measurable.")):
+    random.shuffle(proposals)
+    authors = humans + agents
+    random.shuffle(authors)
+    # Give each voter group a distinct favorite and include an unvoted proposal.
+    counts = [(4, 0), (0, 4), (0, 0), (2, 2)]
+    counts.extend((random.randrange(4), random.randrange(4)) for _ in range(len(proposals) - len(counts)))
+    random.shuffle(counts)
+    for index, (title, details) in enumerate(proposals):
+        author = authors[index % len(authors)]
+        item_id = store.create_item(author["id"], title, details)
+        human_count, agent_count = counts[index]
+        for voter in random.sample(humans, human_count) + random.sample(agents, agent_count):
+            store.vote(voter["id"], item_id, True)
+    messages = [
+        "What would make this agreement useful for both sides?",
+        "I’d love a simple way to see what we’ve followed through on.",
+        "Clear review dates could help make the commitments measurable.",
+    ]
+    for actor, text in zip(random.sample(authors, len(messages)), messages):
         store.message(actor["id"], text)
-    print("Added 25 example proposals, 10 sample votes, and 3 chat messages.")
+    print(f"Added {len(proposals)} example proposals, {sum(map(sum, counts))} sample votes, and {len(messages)} chat messages.")
     print("All sample participants are marked ‘demo’. No real visitor counts were invented.")
 
 
@@ -64,9 +71,27 @@ def main():
     parser.add_argument("--db", default=None, help="Use SQLite at this path instead of the configured backend")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("seed", help="Add sample content only if there are no proposals")
+    subparsers.add_parser("backfill-rankings", help="Index existing DynamoDB proposals")
+    ban = subparsers.add_parser("ban", help="Suspend participation temporarily")
+    ban.add_argument("actor_id")
+    ban.add_argument("--minutes", type=int, required=True)
+    subparsers.add_parser("unban").add_argument("actor_id")
     args = parser.parse_args()
     store = Store(args.db) if args.db else create_store()
-    seed(store)
+    if args.command == "seed":
+        seed(store)
+    elif args.command == "backfill-rankings":
+        if isinstance(store, Store):
+            parser.error("Rank backfill requires DynamoDB")
+        store.backfill_rankings()
+    elif not store.actor_by_id(args.actor_id):
+        parser.error("Unknown account")
+    elif args.command == "unban":
+        store.auth_take("ban:" + args.actor_id)
+    elif 1 <= args.minutes <= 525600:
+        store.auth_put("ban:" + args.actor_id, {"blocked": True}, int(time.time()) + args.minutes * 60)
+    else:
+        parser.error("Specify 1–525600 minutes")
 
 
 if __name__ == "__main__":

@@ -41,18 +41,32 @@ class ToolingTests(unittest.TestCase):
         self.assertEqual(config["site"]["party_b"], "Local B")
         with self.assertRaises(ValueError):
             load_config({"SUPPORT_URL": "javascript:bad()"}, site)
-        site.write_text('{"unknown_setting": true}')
-        with self.assertRaises(ValueError):
-            load_config({}, site)
 
-    def test_empty_optional_site_file_uses_defaults_but_invalid_json_is_rejected(self):
+    def test_site_overrides_ignore_unknown_keys(self):
         site = self.root / "site.json"
         defaults = load_config({}, site)["site"]
-        site.write_text("\n")
-        self.assertEqual(load_config({}, site)["site"], defaults)
-        site.write_text("{invalid}")
-        with self.assertRaises(json.JSONDecodeError):
-            load_config({}, site)
+        band = {"count": 5, "color": "primary"}
+        site.write_text(json.dumps({
+            "_support_url": "not a URL", "notes": {"title": "ignored"}, "party_a": "Local A",
+            "proposal_color_bands": [{**band, "note": "ignored"}],
+        }))
+        settings = load_config({}, site)["site"]
+        self.assertEqual(settings["party_a"], "Local A")
+        self.assertEqual(settings["support_url"], defaults["support_url"])
+        self.assertNotIn("_support_url", settings)
+        self.assertNotIn("notes", settings)
+        self.assertEqual(settings["proposal_color_bands"], [band])
+
+    def test_site_file_requires_valid_json_and_only_objects_override_defaults(self):
+        site = self.root / "site.json"
+        defaults = load_config({}, site)["site"]
+        for value in (None, False, 42, "text", [{"title": "ignored"}], {}):
+            site.write_text(json.dumps(value))
+            self.assertEqual(load_config({}, site)["site"], defaults)
+        for invalid in ("\n", "{invalid}"):
+            site.write_text(invalid)
+            with self.assertRaises(json.JSONDecodeError):
+                load_config({}, site)
 
     def test_deployment_uses_only_explicit_production_settings_without_shell_execution(self):
         env = self.root / ".env.prod"

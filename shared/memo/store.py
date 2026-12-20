@@ -96,6 +96,10 @@ class Store:
                     text TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS replies (
+                    message_id INTEGER PRIMARY KEY REFERENCES messages(id),
+                    parent_id INTEGER NOT NULL REFERENCES messages(id)
+                );
                 CREATE TABLE IF NOT EXISTS rate_events (
                     actor_id TEXT NOT NULL REFERENCES actors(id),
                     action TEXT NOT NULL,
@@ -264,15 +268,17 @@ class Store:
                         return
                     if db.execute("SELECT 1 FROM votes WHERE actor_id=? LIMIT 1", (actor_id,)).fetchone():
                         raise Problem(SINGLE_VOTE_CONFLICT, 409)
-                db.execute("INSERT OR IGNORE INTO votes VALUES (?, ?, ?)", (
+                cursor = db.execute("INSERT OR IGNORE INTO votes VALUES (?, ?, ?)", (
                     item_id, actor_id, now(),
                 ))
             else:
-                db.execute("DELETE FROM votes WHERE item_id=? AND actor_id=?", (
+                cursor = db.execute("DELETE FROM votes WHERE item_id=? AND actor_id=?", (
                     item_id, actor_id,
                 ))
 
-    def message(self, actor_id, text):
+            return cursor.rowcount > 0
+
+    def message(self, actor_id, text, reply_to=None):
         text = clean_text(text, "Message", 500)
         with self.connection(write=True) as db:
             self._rate_limit(db, actor_id, "chat", 1, seconds=2)
@@ -281,9 +287,17 @@ class Store:
                 "INSERT INTO messages(actor_id, text, created_at) VALUES (?, ?, ?)",
                 (actor_id, text, now()),
             )
+            if reply_to is not None:
+                if type(reply_to) is not int or not 0 < reply_to < cursor.lastrowid or not db.execute(
+                        "SELECT 1 FROM messages WHERE id=?", (reply_to,)).fetchone():
+                    raise Problem("Unknown reply target.")
+                db.execute("INSERT INTO replies VALUES (?, ?)", (cursor.lastrowid, reply_to))
             return cursor.lastrowid
 
-    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10):
+    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search=""):
+        search = clean_text(search, "Search", 100, minimum=0).casefold()
+        if author_kind not in ("all", "human", "agent"):
+            raise Problem("Unknown proposal author type.")
         if ranking not in ("human", "agent", "all"):
             raise Problem("Unknown ranking.")
         if view not in ("top", "all", "newest"):
@@ -316,8 +330,14 @@ class Store:
         # All reads share a transaction, so counts and proposals agree within a snapshot.
         with self.connection() as db:
             db.execute("BEGIN")
+            author_filter = "" if author_kind == "all" else " WHERE a.kind=?"
+            params = (actor_id,) if author_kind == "all" else (actor_id, author_kind)
+            if search:
+                db.create_function("casefold", 1, str.casefold)
+                author_filter += (" AND " if author_filter else " WHERE ") + "(instr(casefold(i.title), ?) OR instr(casefold(i.details), ?))"
+                params += (search, search)
             items = [dict(row) for row in db.execute(
-                query + f" ORDER BY {order} LIMIT ? OFFSET ?", (actor_id, limit, offset),
+                query + author_filter + f" ORDER BY {order} LIMIT ? OFFSET ?", (*params, limit, offset),
             )]
             shared = db.execute(query + " WHERE i.id=?", (actor_id, item_id)).fetchone() if item_id else None
             stats = {}
@@ -338,18 +358,22 @@ class Store:
                     ).fetchone()[0],
                 }
             messages = [dict(row) for row in db.execute("""
-                SELECT m.id, m.text, m.created_at, a.name AS author, a.kind AS author_kind,
+                SELECT m.id, r.parent_id AS reply_to, substr(parent.text, 1, 100) AS reply_preview, m.text, m.created_at, a.name AS author, a.kind AS author_kind,
                     COALESCE(w.url, '') AS author_website
                 FROM messages m JOIN actors a ON a.id=m.actor_id
                 LEFT JOIN actor_websites w ON w.actor_id=a.id
+                LEFT JOIN replies r ON r.message_id=m.id
+                LEFT JOIN messages parent ON parent.id=r.parent_id
                 ORDER BY m.id DESC LIMIT 60
             """)][::-1]
-            total = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+            total = sum(group["proposals"] for kind, group in stats.items() if author_kind in ("all", kind))
+            if search:
+                total = db.execute("SELECT COUNT(*) FROM items i JOIN actors a ON a.id=i.actor_id" + author_filter, params[1:]).fetchone()[0]
             visitors = db.execute("SELECT COUNT(*) FROM visitors").fetchone()[0]
         return {
             "items": items, "shared_item": dict(shared) if shared else None,
             "stats": stats, "messages": messages, "total_items": total,
-            "ranking": ranking, "view": view, "offset": offset, "limit": limit,
+            "ranking": ranking, "view": view, "author_kind": author_kind, "offset": offset, "limit": limit,
             "has_more": offset + len(items) < total, "updated_at": now(),
             "visitors": visitors,
         }

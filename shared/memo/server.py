@@ -8,10 +8,12 @@ import secrets
 import sqlite3
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from app_config import config, create_store
+from .events import configure, event, logger, rejection, runtime_settings, ui_event
 from .presentation import render_html
 from .auth import Auth, SESSION_SECONDS
 from .store import Problem, Store
@@ -34,7 +36,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # Never log request paths, cookies, or bearer credentials.
-        logging.info("HTTP %s", args[1] if len(args) > 1 else "request")
+        logger.debug("HTTP %s", args[1] if len(args) > 1 else "request")
 
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
         if content_type.startswith("application/json"):
@@ -122,6 +124,10 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def dispatch(self):
+        addresses = getattr(self, "source_addresses", (self.client_address[0],))
+        for address in addresses:
+            if address and any(ip_address(address) in network for network in getattr(self.server, "blocked", ())):
+                raise Problem("Access denied.", 403)
         host = self.headers.get("Host", "")
         if host not in self.server.allowed_hosts:
             raise Problem("Unrecognized host. Use localhost or 127.0.0.1.", 403)
@@ -155,8 +161,10 @@ class Handler(BaseHTTPRequestHandler):
             clear = self.cookie("memo_oauth", "", 0, "Lax")
             try:
                 result = self.server.auth.google_finish(params.get("code", [None])[0], params.get("state", [None])[0], binding.value if binding else None)
+                event("login", result["user"], method="google")
                 return self.redirect("/#auth=success", [clear, self.cookie("memo_session", result["access_token"], SESSION_SECONDS)])
-            except Problem:
+            except Problem as error:
+                rejection(error.status)
                 return self.redirect("/#auth=error", [clear])
         if self.command == "POST" and path.startswith("/api/auth/"):
             data = self.body()
@@ -164,15 +172,23 @@ class Handler(BaseHTTPRequestHandler):
             actions = {"register": auth.register, "confirm": auth.confirm, "resend": auth.resend, "password/forgot": lambda value: auth.resend(value, "reset"), "password/reset": auth.reset_password}
             action = path.removeprefix("/api/auth/")
             if action in actions:
-                return self.respond(200, actions[action](data))
+                result = actions[action](data)
+                if action in ("register", "confirm"):
+                    event(action)
+                return self.respond(200, result)
             if action == "login":
                 result = auth.login(data)
+                event("login", result["user"], method="login")
                 return self.respond(200, result, cookie=result["access_token"])
             if action == "development-login":
                 result = auth.development_login()
+                event("login", result["user"], method="development_login")
                 return self.respond(200, result, cookie=result["access_token"])
             if action == "logout":
+                actor = auth.authenticate(self.session_token())
                 auth.logout(self.session_token())
+                if actor:
+                    event("logout", actor)
                 return self.respond(200, {"ok": True}, cookie="")
             if action == "google/start":
                 result, binding = auth.google_start(data)
@@ -186,8 +202,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {"user": actor})
         if self.command == "GET" and path == "/api/state":
             params = parse_qs(urlsplit(self.path).query)
-            if params.get("ranking", ["all"])[0] != "all":
-                raise Problem("Votes are ranked across all accounts. Use ranking=all.")
             try:
                 offset = int(params.get("offset", ["0"])[0])
                 limit = int(params.get("limit", ["10"])[0])
@@ -198,7 +212,9 @@ class Handler(BaseHTTPRequestHandler):
                 actor_id=actor["id"] if actor else None,
                 ranking=params.get("ranking", ["all"])[0],
                 view=params.get("view", ["top"])[0], offset=offset,
+                author_kind=params.get("author_kind", ["all"])[0],
                 item_id=params.get("item", [None])[0],
+                search=params.get("q", [""])[0],
                 limit=limit,
             )
             snapshot.update({"actor": actor, "config": self.server.config})
@@ -207,6 +223,12 @@ class Handler(BaseHTTPRequestHandler):
             snapshot["stats"]["by_kind"] = groups
             snapshot["auth"] = {"google_enabled": self.server.auth.mode == "cognito" and self.server.auth.settings.get("google_enabled", False), "local_email": self.server.auth.mode == "local", "development_login": self.server.auth.development_login_enabled}
             return self.respond(200, snapshot, cookies=cookies)
+        if write and actor and self.server.store.auth_get("ban:" + actor["id"]):
+            raise Problem("Participation is temporarily suspended.", 403)
+        if self.command == "POST" and path == "/api/ui-events":
+            self.server.store.auth_rate("ui:" + Store.token_hash(addresses[-1]), 120, 60)
+            ui_event(self.body(), actor)
+            return self.respond(200, {"ok": True})
         if not path.startswith("/api/"):
             raise Problem("Not found.", 404)
         if not actor:
@@ -214,20 +236,27 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "PUT" and path == "/api/profile":
             data = self.body()
             self.server.store.rename(actor["id"], data.get("name"), website_url=data.get("website_url"))
+            event("profile_updated", actor)
             return self.respond(200, {"ok": True})
         if self.command == "POST" and path == "/api/items":
             data = self.body()
             item_id = self.server.store.create_item(actor["id"], data.get("title"), data.get("details", ""))
+            event("proposal_created", actor, item_id=item_id)
             return self.respond(201, {"id": item_id})
         match = re.fullmatch(r"/api/items/([a-f0-9]{32})/vote", path)
         if self.command == "PUT" and match:
-            self.server.store.vote(
-                actor["id"], match[1], self.body().get("supported"),
+            supported = self.body().get("supported")
+            changed = self.server.store.vote(
+                actor["id"], match[1], supported,
                 allow_multiple_votes=self.server.config.get("allow_multiple_votes", True),
             )
+            if changed:
+                event("vote_added" if supported else "vote_withdrawn", actor, item_id=match[1])
             return self.respond(200, {"ok": True})
         if self.command == "POST" and path == "/api/messages":
-            message_id = self.server.store.message(actor["id"], self.body().get("text"))
+            data = self.body()
+            message_id = self.server.store.message(actor["id"], data.get("text"), data.get("reply_to"))
+            event("chat_posted", actor, message_id=message_id)
             return self.respond(201, {"id": message_id})
         raise Problem("Not found.", 404)
 
@@ -236,14 +265,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.dispatch()
         except Problem as error:
+            rejection(error.status)
             self.respond(error.status, {"error": str(error)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except sqlite3.OperationalError:
+            rejection(503)
             self.respond(503, {"error": "Storage is busy. Please retry shortly."})
         except Exception as error:
             # Provider errors can contain credentials or raw request bodies.
-            logging.error("Request failed (%s)", type(error).__name__)
+            logger.error("Request failed (%s)", type(error).__name__)
             self.respond(500, {"error": "Something went wrong. Please try again."})
 
     do_GET = handle_request
@@ -274,6 +305,8 @@ def main():
     parser.add_argument("--db", default=None, help="Use SQLite at this path instead of the configured backend")
     args = parser.parse_args()
     server = create_server(Store(args.db) if args.db else create_store(), host=args.host, port=args.port)
+    logging.basicConfig(level=logging.WARNING)
+    server.blocked = configure(runtime_settings())
     server.allowed_hosts.update(filter(None, config["allowed_hosts"].split(",")))
     server.allowed_origin = config["allowed_origin"]
     print(f"Memo is running at http://localhost:{server.server_address[1]} ({config['storage_backend']})", flush=True)

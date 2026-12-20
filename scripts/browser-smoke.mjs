@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const python = process.env.PYTHON || "python3";
-const environment = { ...process.env, PYTHONPATH: resolve(root, "shared"), STORAGE_BACKEND: "sqlite", AUTH_PROVIDER: "local", GOOGLE_SIGN_IN_ENABLED: "false", APP_STAGE: "local", ALLOWED_ORIGIN: "", ALLOWED_HOSTS: "" };
+const environment = { ...process.env, TELEGRAM_BOT_TOKEN: "", TELEGRAM_CHAT_ID: "", IP_BLACKLIST: "", PYTHONPATH: resolve(root, "shared"), STORAGE_BACKEND: "sqlite", AUTH_PROVIDER: "local", GOOGLE_SIGN_IN_ENABLED: "false", APP_STAGE: "local", ALLOWED_ORIGIN: "", ALLOWED_HOSTS: "" };
 const scratch = await mkdtemp(join(tmpdir(), "memo-browser-"));
 const db = join(scratch, "test.sqlite3");
 environment.EMAIL_FILES_DIR = join(scratch, "emails");
@@ -121,7 +121,16 @@ async function stop(child) {
 
 try {
   execFileSync(python, ["-m", "memo.cli", "--db", db, "seed"], { cwd: root, env: environment });
-  server = spawn(python, ["-m", "memo.server", "--port", "0", "--db", db], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+  const serverScript = `
+from app_config import config
+from memo.server import main
+
+config["site"]["github_url"] = "https://github.com/example/memo"
+config["site"]["author_url"] = "https://example.com/about"
+config["site"]["proposal_color_bands"] = [{"count": 10, "color": "primary"}, {"count": 10, "color": "warning"}]
+main()
+`;
+  server = spawn(python, ["-c", serverScript, "--port", "0", "--db", db], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
   const url = await outputMatch(server, /(http:\/\/localhost:\d+)/, "Local server");
   const binary = process.env.CHROME_BIN || (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
   const flags = ["--headless=new", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${join(scratch, "chrome")}`, "about:blank"];
@@ -134,10 +143,17 @@ try {
   const page = await cdp.page(url, undefined, `
     const originalFetch = window.fetch.bind(window);
     window.__requestedViews = [];
+    window.__uiEvents = [];
+    window.__writeIndicators = [];
     let held = false;
     const gate = new Promise(resolve => { window.__releaseResults = resolve; });
     window.fetch = async (...args) => {
       const requestURL = new URL(args[0], location.href);
+      if (requestURL.pathname === '/api/ui-events') {
+        window.__uiEvents.push(JSON.parse(args[1].body).event);
+      } else if (args[1]?.method === 'POST' || args[1]?.method === 'PUT') {
+        window.__writeIndicators.push(document.querySelector('#request-spinner').checkVisibility());
+      }
       if (requestURL.pathname === '/api/state') window.__requestedViews.push(requestURL.searchParams.get('view'));
       if (!held && new URL(args[0], location.href).pathname === '/api/state') {
         held = true;
@@ -157,6 +173,14 @@ try {
   `);
   await cdp.until(page, "Boolean(window.__intro)", "introduction before live data");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length"), 10, "first-page cards must exist before the results API responds");
+  assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card.bg-primary-subtle').length"), 10, "the first color band is visible before live data");
+  assert.equal(await cdp.evaluate(page, `(() => {
+    const [leading, next] = document.querySelectorAll('#items .item-rank');
+    const leadingStyle = getComputedStyle(leading);
+    const nextStyle = getComputedStyle(next);
+    return leadingStyle.paddingTop === '0px' && leadingStyle.whiteSpace === 'nowrap'
+      && nextStyle.whiteSpace === 'nowrap' && leadingStyle.color !== nextStyle.color;
+  })()`), true, "ranks have no top padding, stay on one line, and highlight the leader");
   assert.equal(await cdp.evaluate(page, `(() => {
     const card = document.querySelector('#items .item-card');
     return ['.item-rank', '.item-title', '.vote-button'].every(selector => card.querySelector(selector).checkVisibility())
@@ -164,9 +188,20 @@ try {
   })()`), true, "initial cards show only rank, title, and vote button");
   await cdp.evaluate(page, "document.querySelector('#items .item-summary').click()");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-meta').checkVisibility()"), true, "title reveals item information");
-  assert.equal(await cdp.evaluate(page, "document.querySelector('#stat-votes').textContent"), "10", "initial HTML must contain vote statistics");
+  for (const selector of ["#items .item-title", "#items .item-share"]) {
+    const target = `document.querySelector('${selector}')`;
+    const point = await cdp.evaluate(page, `(() => {
+      const { x, y, width, height } = ${target}.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    })()`);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, page);
+    assert.equal(await cdp.evaluate(page, `${target}.matches(':hover') && getComputedStyle(${target}).textDecorationLine === 'none'`), true, `${selector} has no hover underline`);
+  }
+  const initialVotes = await cdp.evaluate(page, "Number(document.querySelector('#stat-votes').textContent)");
+  assert.ok(initialVotes > 0, "initial HTML must contain vote statistics");
   await cdp.evaluate(page, "window.__releaseResults()");
   await cdp.until(page, "document.querySelector('#connection-status')?.textContent === 'Live'", "initial data");
+  assert.equal(await cdp.evaluate(page, "getComputedStyle(document.querySelector('#connection-status')).display"), "flex", "live status keeps its layout utility");
   assert.equal(await cdp.evaluate(page, "window.__initialCards.every((card, index) => document.querySelectorAll('#items .item-card')[index] === card)"), true, "hydration and the first unchanged live response must reuse static cards");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-content').open"), true, "hydration retains expanded details");
   await cdp.evaluate(page, "document.querySelector('#items .item-summary').click()");
@@ -194,22 +229,67 @@ try {
   await cdp.until(page, "document.querySelector('#open-chat').getAttribute('aria-expanded') === 'false' && !document.querySelector('#chat-drawer').classList.contains('show')", "close responsive chat");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#statistics-content').classList.contains('show')"), false);
   assert.match(await cdp.evaluate(page, "document.querySelector('#memo-title').textContent"), /Memorandum between/);
-  assert.equal(await cdp.evaluate(page, "document.querySelector('#stat-votes').textContent"), "10");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#stat-votes').textContent"), String(initialVotes));
   assert.equal(await cdp.evaluate(page, "document.querySelector('#connection-status').textContent"), "Live");
   await cdp.evaluate(page, "document.querySelector('#load-sentinel').scrollIntoView({block: 'center'})");
   await cdp.until(page, "document.querySelectorAll('#items .item-card').length >= 20", "automatic proposal loading on scroll");
+  await cdp.evaluate(page, "document.querySelector('#load-more').click()");
+  await cdp.until(page, "document.querySelectorAll('#items .item-card').length > 20", "proposals beyond both color bands");
+  const colorBandsMatch = `[...document.querySelectorAll('#items .item-card')].every((card, index) => {
+    const expected = index < 10 ? 'bg-primary-subtle' : index < 20 ? 'bg-warning-subtle' : undefined;
+    return [...card.classList].find(name => name.startsWith('bg-')) === expected;
+  })`;
+  assert.equal(await cdp.evaluate(page, colorBandsMatch), true, "live proposals use the configured colors by position");
   await delay(2200);
   assert.equal(await cdp.evaluate(page, "window.__intro.mutations"), 0, "polling must not rewrite the introduction");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length >= 20"), true, "live refresh must retain loaded proposals");
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
 
-  for (const view of ["newest", "all", "top"]) {
+  assert.deepEqual(await cdp.evaluate(page, "[...document.querySelectorAll('button[data-view]')].map(tab => tab.textContent)"), ["Most popular", "Newest"]);
+  assert.deepEqual(await cdp.evaluate(page, `[...document.querySelectorAll('.intro a')].filter(link => link.checkVisibility()).map(link => [link.textContent, link.href])`),
+    [["Star this project on GitHub", "https://github.com/example/memo"], ["Follow the author", "https://example.com/about"]]);
+  const toggleFilters = "document.querySelector('#toggle-filters').click()";
+  const filtersHidden = "['#author-label', '#votes-label', '#proposal-search'].every(selector => !document.querySelector(selector).checkVisibility())";
+  const filtersInRow = `(() => {
+    const panel = document.querySelector('#proposal-filters');
+    const controls = [...panel.querySelectorAll('.btn-group, .input-group')].map(el => el.getBoundingClientRect());
+    return controls.every(rect => rect.width > 0 && Math.abs(rect.bottom - controls[0].bottom) < 1)
+      && panel.scrollWidth <= panel.clientWidth && controls[2].width <= 224;
+  })()`;
+  assert.equal(await cdp.evaluate(page, filtersHidden), true);
+  assert.equal(await cdp.evaluate(page, `${toggleFilters}; ${filtersInRow}`), true, "open desktop filters instantly in one row");
+  await cdp.evaluate(page, "document.querySelector('#author-agent').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.authorKind === 'agent' && document.querySelector('#items .badge')?.textContent === 'Agent'", "agent proposals");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#stat-proposals').textContent"), "25");
+  await cdp.evaluate(page, "document.querySelector('#author-human').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.authorKind === 'human' && document.querySelector('#items .item-card')", "human proposals");
+  for (const [view, explanation] of [["newest", "most recently submitted"], ["top", "most votes"]]) {
+    await cdp.evaluate(page, `document.querySelector('button[data-view="${view}"]').nextElementSibling.click()`);
+    await cdp.until(page, `document.querySelector('.tooltip.show')?.textContent.includes('${explanation}')`, `explain ${view}`);
+    assert.equal(await cdp.evaluate(page, "document.querySelector('.tab.active').dataset.view"), "top");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }, page);
+    await cdp.until(page, "!document.querySelector('.tooltip')", "dismiss tab explanation");
+  }
+  await cdp.evaluate(page, "document.querySelector('#votes-agent').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.ranking === 'agent'", "filter by agent votes");
+  for (const view of ["newest", "top"]) {
     const before = await cdp.evaluate(page, "window.scrollTo({ top: 100, behavior: 'instant' }); window.scrollY");
     await cdp.evaluate(page, `document.querySelector('[data-view="${view}"]').click()`);
     await cdp.until(page, `document.querySelector('#items').dataset.view === '${view}'`, `render ${view} without scrolling`);
+    assert.equal(await cdp.evaluate(page, "document.querySelector('#items').dataset.authorKind"), "human");
+    const filtered = await (await fetch(`${url}/api/state?author_kind=human&ranking=agent&view=${view}`)).json();
+    const cards = await cdp.evaluate(page, `[...document.querySelectorAll('#items .item-card')].slice(0, 10).map(card =>
+      [card.id, card.querySelector('.badge').textContent, Number(card.querySelector('.vote-count').textContent)])`);
+    assert.deepEqual(cards, filtered.items.map(item => [`item-${item.id}`, "Human", item.agent_votes]));
+    assert.equal(await cdp.evaluate(page, colorBandsMatch), true, `color bands follow the ${view} tab's order`);
     const after = await cdp.evaluate(page, "window.scrollY");
     assert.ok(Math.abs(after - before) <= 1, `switching to ${view} must preserve page position (${before} -> ${after})`);
   }
+  await cdp.evaluate(page, "document.querySelector('#votes-human').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.ranking === 'human' && document.querySelector('#items .vote-breakdown').textContent.includes('human vote')", "human vote count");
+  await cdp.evaluate(page, "document.querySelector('#votes-all').click(); document.querySelector('#author-all').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.authorKind === 'all'", "clear author filter");
+  assert.equal(await cdp.evaluate(page, `${toggleFilters}; ${filtersHidden}`), true, "close desktop filters instantly");
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
 
   await cdp.evaluate(page, `document.querySelector('#open-proposal').click(); document.querySelector('#proposal-title').value = 'Publish <img src=x onerror=alert(1)> progress reports.'; document.querySelector('#proposal-details').value = 'Keep it clear & public.'; document.querySelector('#proposal-form').requestSubmit();`);
@@ -220,6 +300,11 @@ try {
   await cdp.evaluate(page, `document.querySelector('#auth-code').value = '${code}'; document.querySelector('#auth-form').requestSubmit();`);
   await cdp.until(page, "document.querySelector('#share-dialog').classList.contains('show')", "proposal resumes automatically after confirmation");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#share-platforms a').length"), 9);
+  assert.deepEqual(await cdp.evaluate(page, `(() => {
+    const links = [...document.querySelectorAll('#share-platforms a')];
+    const rowTop = links[0].getBoundingClientRect().top;
+    return links.map(link => link.getBoundingClientRect().top === rowTop).slice(0, 4);
+  })()`), [true, true, true, false], "share buttons use three columns");
   assert.match(await cdp.evaluate(page, "document.querySelector('#share-preview').textContent"), /^I proposed:/);
   const item = await cdp.evaluate(page, "document.querySelector('#share-url').value.split('#item-')[1]");
   assert.match(item, /^[a-f0-9]{32}$/);
@@ -230,25 +315,47 @@ try {
   await cdp.evaluate(page, `document.querySelector('#item-${item} .item-summary').focus()`);
   await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" }, page);
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }, page);
-  assert.equal(await cdp.evaluate(page, `document.querySelector('#item-${item} .item-details').checkVisibility()`), true, "keyboard expands proposal context");
+  assert.equal(await cdp.evaluate(page, `(() => {
+    const description = document.querySelector('#item-${item} .item-summary').nextElementSibling;
+    return description.matches('.item-details') && description.checkVisibility() && description.textContent === 'Keep it clear & public.';
+  })()`), true, "keyboard reveals the description directly after the live proposal title");
 
   await cdp.evaluate(page, `document.querySelector('#item-${item} .vote-button').click()`);
   await cdp.until(page, "document.querySelector('#share-dialog').classList.contains('show')", "vote share prompt");
   assert.match(await cdp.evaluate(page, "document.querySelector('#share-preview').textContent"), /^I support:/);
   await cdp.evaluate(page, "bootstrap.Modal.getInstance(document.querySelector('#share-dialog')).hide()");
-  await cdp.until(page, "document.querySelector('#stat-votes').textContent === '11'", "human counter");
+  await cdp.until(page, `Number(document.querySelector('#stat-votes').textContent) === ${initialVotes + 1}`, "human counter");
   assert.equal(await cdp.evaluate(page, `document.querySelector('#item-${item} .item-content').open`), true, "voting and rerender retain expanded details");
   await cdp.evaluate(page, `document.querySelector('#item-${item} .vote-button').click()`);
-  await cdp.until(page, "document.querySelector('#stat-votes').textContent === '10'", "vote withdrawal");
+  await cdp.until(page, `Number(document.querySelector('#stat-votes').textContent) === ${initialVotes}`, "vote withdrawal");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#share-dialog').classList.contains('show')"), false, "withdrawal does not prompt sharing");
 
   await cdp.evaluate(page, "document.querySelector('#open-chat').click()");
   await cdp.until(page, "matchMedia('(min-width: 992px)').matches || document.querySelector('#chat-drawer').classList.contains('show')", "chat before profile edit");
   await cdp.evaluate(page, "document.querySelector('#edit-profile').click()");
   await cdp.until(page, "document.querySelector('#profile-dialog').classList.contains('show')", "profile modal after drawer closes");
-  await cdp.evaluate(page, "document.querySelector('#profile-name').value = 'Browser tester'; document.querySelector('#profile-form').requestSubmit();");
+  await cdp.evaluate(page, "document.querySelector('#profile-name').value = 'Alex with a really long username'; document.querySelector('#profile-form').requestSubmit();");
   await cdp.until(page, "!document.querySelector('#profile-dialog').classList.contains('show')", "profile save");
   await cdp.until(page, "matchMedia('(min-width: 992px)').matches || document.querySelector('#chat-drawer').classList.contains('show')", "chat returns after editing profile");
+  await cdp.until(page, "document.querySelector('#account-label').textContent === 'Alex with a really long username'", "long username in the header");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 992, height: 900, deviceScaleFactor: 1, mobile: false }, page);
+  const headerFits = `(() => {
+    const navigation = document.querySelector('.site-header');
+    const label = navigation.querySelector('#account-label');
+    const right = navigation.getBoundingClientRect().right;
+    const controls = [...navigation.querySelector('.navbar-nav').children]
+      .filter(control => control.checkVisibility())
+      .map(control => control.getBoundingClientRect());
+    return label.clientWidth > 0 && label.clientWidth <= 110 && label.scrollWidth > label.clientWidth &&
+      getComputedStyle(label).textOverflow === 'ellipsis' &&
+      controls.every(control => control.top === controls[0].top && control.right <= right + 1);
+  })()`;
+  assert.equal(await cdp.evaluate(page, headerFits), true, "long username truncates on one desktop row with chat open");
+  await cdp.evaluate(page, "document.querySelector('#open-chat').click()");
+  assert.equal(await cdp.evaluate(page, headerFits), true, "long username truncates on one desktop row with chat closed");
+  await cdp.evaluate(page, "document.querySelector('#open-chat').click()");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, page);
+  assert.equal(await cdp.evaluate(page, headerFits), true, "long username truncates in the full-width header");
   await cdp.evaluate(page, "document.querySelector('#chat-message').value = 'Hello from a real browser <script>bad()</script>'; document.querySelector('#chat-form').requestSubmit();");
   await cdp.until(page, "document.querySelector('#messages').textContent.includes('Hello from a real browser')", "chat message");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#messages script').length"), 0);
@@ -259,8 +366,13 @@ try {
   assert.equal(response.status, 200);
   response = await fetch(`${url}/api/messages`, { method: "POST", headers, body: JSON.stringify({ text: "An API client joined the browser test." }) });
   assert.equal(response.status, 201);
-  await cdp.until(page, "document.querySelector('#stat-votes').textContent === '11' && document.querySelector('#messages').textContent.includes('An API client joined')", "API live updates");
+  await cdp.until(page, `Number(document.querySelector('#stat-votes').textContent) === ${initialVotes + 1} && document.querySelector('#messages').textContent.includes('An API client joined')`, "API live updates");
 
+  await cdp.evaluate(page, "document.querySelector('#messages .message:last-child button').click()");
+  await cdp.until(page, "document.querySelector('#reply-text').textContent.includes('An API client joined')", "reply target");
+  await delay(2100); // Respect the two-second chat cooldown.
+  await cdp.evaluate(page, "document.querySelector('#chat-message').value = 'Reply from browser'; document.querySelector('#chat-form').requestSubmit()");
+  await cdp.until(page, "document.querySelector('#messages .message:last-child blockquote')?.textContent.includes('An API client joined')", "quoted chat reply");
   const { browserContextId } = await cdp.send("Target.createBrowserContext");
   const second = await cdp.page(`${url}/#item-${item}`, browserContextId);
   await cdp.until(second, "document.querySelector('#connection-status')?.textContent === 'Live'", "second participant");
@@ -272,10 +384,12 @@ try {
   assert.match(await cdp.evaluate(second, "document.querySelector('#share-preview').textContent"), /^I support:/);
   await cdp.evaluate(second, "bootstrap.Modal.getInstance(document.querySelector('#share-dialog')).hide()");
   await cdp.until(second, "!document.querySelector('#share-dialog').classList.contains('show')", "close resumed vote share prompt");
-  assert.equal(await cdp.evaluate(second, "document.querySelector('#stat-votes').textContent"), "11", "API and browser votes from one account count once");
+  assert.equal(await cdp.evaluate(second, "document.querySelector('#stat-votes').textContent"), String(initialVotes + 1), "API and browser votes from one account count once");
   await cdp.evaluate(second, `document.querySelector('#item-${item} .vote-button').click()`);
   await cdp.send("Page.bringToFront", {}, page);
-  await cdp.until(page, "document.querySelector('#stat-votes').textContent === '10'", "cross-browser live withdrawal");
+  await cdp.until(page, `Number(document.querySelector('#stat-votes').textContent) === ${initialVotes}`, "cross-browser live withdrawal");
+  await cdp.evaluate(page, "document.querySelector('#account-button').click()");
+  await cdp.until(page, "document.querySelector('#sign-out').checkVisibility()", "account dropdown");
   await cdp.evaluate(page, "document.querySelector('#sign-out').click()");
   await cdp.until(page, "document.querySelector('#account-label').textContent === 'Sign in'", "sign out before development shortcut");
   await cdp.evaluate(page, "document.querySelector('#account-button').click()");
@@ -286,6 +400,12 @@ try {
   await delay(100);
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-card').getBoundingClientRect().bottom < window.innerHeight"), true, "leading proposal should be visible on arrival");
+  const statisticsRows = "new Set([...document.querySelectorAll('.stats-strip > .col')].map(column => column.offsetTop)).size";
+  await cdp.evaluate(page, "document.querySelector('#open-statistics').click()");
+  await cdp.until(page, "document.querySelector('#statistics-dialog').classList.contains('show')", "desktop statistics layout");
+  assert.equal(await cdp.evaluate(page, statisticsRows), 1, "statistics occupy one row on desktop");
+  await cdp.evaluate(page, "bootstrap.Modal.getInstance(document.querySelector('#statistics-dialog')).hide()");
+  await cdp.until(page, "!document.querySelector('.modal-backdrop')", "statistics dialog closed before screenshots");
   const screenshotDirectory = resolve(root, ".local");
   await mkdir(screenshotDirectory, { recursive: true });
   let screenshot = await cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true }, page);
@@ -295,8 +415,30 @@ try {
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-card').getBoundingClientRect().bottom < window.innerHeight"), true, "leading proposal should be visible on mobile arrival");
   assert.equal(await cdp.evaluate(page, "document.documentElement.scrollWidth <= window.innerWidth"), true, "mobile page must not overflow horizontally");
+  assert.equal(await cdp.evaluate(page, filtersHidden), true);
+  assert.equal(await cdp.evaluate(page, `${toggleFilters}; ${filtersInRow}`), true, "open mobile filters instantly in one row");
+  await cdp.evaluate(page, "document.querySelector('#author-agent').click(); document.querySelector('#votes-human').click()");
+  await cdp.until(page, "document.querySelector('#filter-count').textContent === '2'", "active filter count");
+  await cdp.evaluate(page, "document.querySelector('#proposal-search').value = 'missing-xyz-123'; document.querySelector('#proposal-search').dispatchEvent(new Event('input'))");
+  await cdp.until(page, "document.querySelector('#clear-filters') !== null", "no matches");
+  await cdp.until(page, "document.querySelector('#filter-count').textContent === '3'", "count search as a filter");
+  await cdp.evaluate(page, toggleFilters);
+  await cdp.until(page, filtersHidden, "hide active filters");
+  await cdp.evaluate(page, toggleFilters);
+  await cdp.until(page, "document.querySelector('#proposal-filters:not([hidden])') && document.querySelector('#proposal-search').value === 'missing-xyz-123' && document.querySelector('#author-agent').checked && document.querySelector('#votes-human').checked", "restore active filters");
+  await cdp.evaluate(page, "document.querySelector('#clear-filters').click()");
+  await cdp.until(page, "document.querySelector('#filter-count').hidden && !!document.querySelector('#items .item-card')", "clear filters");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('.proposal-toolbar .btn-group').getBoundingClientRect().top >= document.querySelector('.proposal-toolbar .nav').getBoundingClientRect().bottom"), true, "mobile author filters sit below sorting tabs");
   screenshot = await cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true }, page);
   await writeFile(join(screenshotDirectory, "preview-mobile.png"), Buffer.from(screenshot.data, "base64"));
+  await cdp.evaluate(page, "document.querySelector('#open-statistics').click()");
+  await cdp.until(page, "document.querySelector('#statistics-dialog').classList.contains('show')", "mobile statistics layout");
+  assert.equal(await cdp.evaluate(page, statisticsRows), 2, "statistics occupy two rows on mobile");
+  assert.equal(await cdp.evaluate(page, "window.__writeIndicators.length > 5 && window.__writeIndicators.every(Boolean) && document.querySelector('#request-spinner').hidden"), true, "write indicators appear and clear");
+  const events = await cdp.evaluate(page, "window.__uiEvents");
+  for (const event of ["author_filter_changed", "vote_filter_changed", "sort_changed", "proposal_opened", "chat_opened", "share_opened", "statistics_opened"]) {
+    assert.ok(events.includes(event), "missing UI event " + event);
+  }
   assert.deepEqual(cdp.exceptions, [], "browser must have no uncaught JavaScript errors");
   console.log("Browser checks passed: proposals, safe text rendering, votes, withdrawal, sharing, profile, chat, account confirmation, automatic action continuation, shared browser/API identity, and mobile layout.");
   console.log("Screenshots: .local/preview-desktop.png and .local/preview-mobile.png");

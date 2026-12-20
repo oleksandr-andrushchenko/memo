@@ -10,10 +10,14 @@ Parameters:
   CertificateArn: {Type: String}
   CodeBucketName: {Type: String}
   ApiFuncS3Key: {Type: String}
+  ParameterPrefix: {Type: String, Default: '', AllowedPattern: '^$|^/([A-Za-z0-9_.-]+/)+$'}
   GoogleCredentialsSecretArn: {Type: String, Default: ''}
   SESSourceArn: {Type: String, Default: ''}
   SESFromEmail: {Type: String, Default: ''}
 Conditions:
+  HasParameters:
+    Fn::Not:
+      - Fn::Equals: [!Ref ParameterPrefix, '']
   HasGoogle:
     Fn::Not:
       - Fn::Equals: [!Ref GoogleCredentialsSecretArn, '']
@@ -138,6 +142,16 @@ Resources:
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:ConditionCheckItem]
                 Resource: !GetAtt DynamoDBTable.Arn
+              - Fn::If:
+                  - HasParameters
+                  - Effect: Allow
+                    Action: ssm:GetParameters
+                    Resource:
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}TELEGRAM_BOT_TOKEN'
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}TELEGRAM_CHAT_ID'
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}TELEGRAM_LOG_LEVEL'
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}IP_BLACKLIST'
+                  - !Ref AWS::NoValue
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt ApiLogGroup.Arn
@@ -155,6 +169,7 @@ Resources:
         S3Key: !Ref ApiFuncS3Key
       Environment:
         Variables:
+          PROD_CONFIG_PREFIX: !Ref ParameterPrefix
           PYTHONPATH: /var/task/shared
           STORAGE_BACKEND: dynamodb
           DYNAMODB_TABLE: !Ref DynamoDBTable
@@ -234,6 +249,19 @@ Resources:
         OriginAccessControlOriginType: s3
         SigningBehavior: always
         SigningProtocol: sigv4
+  ViewerAddress:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-viewer-address'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Replace any client-supplied viewer address at the API edge
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          event.request.headers['x-memo-viewer-ip'] = {value: event.viewer.ip};
+          return event.request;
+        }
   ApiOriginPolicy:
     Type: AWS::CloudFront::OriginRequestPolicy
     Properties:
@@ -321,6 +349,9 @@ Resources:
             CachedMethods: [GET, HEAD]
             CachePolicyId: !Ref DisabledCachePolicy
             OriginRequestPolicyId: !Ref ApiOriginPolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt ViewerAddress.FunctionARN
             ResponseHeadersPolicyId: !Ref SecurityHeaders
   SiteBucketPolicy:
     Type: AWS::S3::BucketPolicy

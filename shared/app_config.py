@@ -16,10 +16,9 @@ def load_config(environ=None, site_file=None):
     site = json.loads((ROOT / "shared/data.default.json").read_text())
     local = Path(site_file) if site_file else ROOT / "shared/data.json"
     if local.is_file():
-        overrides = json.loads(local.read_text().strip() or "{}")
-        if not isinstance(overrides, dict) or set(overrides) - set(site):
-            raise ValueError("Site configuration must contain only known site settings")
-        site.update(overrides)
+        overrides = json.loads(local.read_text())
+        if isinstance(overrides, dict):
+            site.update({key: value for key, value in overrides.items() if key in site})
     for key, variable in (("question", "MEMO_QUESTION"), ("party_a", "PARTY_A"), ("party_b", "PARTY_B"), ("title", "MEMO_TITLE"), ("purpose", "MEMO_PURPOSE"), ("support_url", "SUPPORT_URL")):
         site[key] = (env.get(variable) or site[key]) if key in ("question", "support_url") else env.get(variable, site[key])
     if not isinstance(site["question"], str):
@@ -45,7 +44,7 @@ def load_config(environ=None, site_file=None):
     if type(site["allow_multiple_votes"]) is not bool:
         raise ValueError("allow_multiple_votes must be true or false")
     site["public_url"] = env.get("PUBLIC_URL", "")
-    for key in ("support_url", "public_url"):
+    for key in ("support_url", "github_url", "author_url", "public_url"):
         url = site[key]
         if not isinstance(url, str) or (url and (urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).netloc)):
             raise ValueError(f"{key} must be an absolute HTTP(S) URL")

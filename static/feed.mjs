@@ -7,10 +7,12 @@ export class LiveFeed {
     this.select("human", "top");
   }
 
-  select(ranking, view) {
+  select(ranking, view, authorKind = "all", search = "") {
     this.serial += 1;
     this.ranking = ranking;
     this.view = view;
+    this.authorKind = authorKind;
+    this.search = search;
     this.limit = this.pageSize;
     this.snapshot = null;
     this.pending = false;
@@ -20,6 +22,7 @@ export class LiveFeed {
 
   hydrate(snapshot) {
     if (!snapshot || snapshot.view !== this.view || snapshot.ranking !== this.ranking
+        || (snapshot.author_kind ?? "all") !== this.authorKind
         || snapshot.offset !== 0 || snapshot.limit !== this.pageSize
         || !Array.isArray(snapshot.items) || snapshot.items.length > this.pageSize) return false;
     this.snapshot = snapshot;
@@ -29,17 +32,18 @@ export class LiveFeed {
 
   async refresh() {
     const request = ++this.serial;
-    const { ranking, view, limit } = this;
+    const { ranking, view, limit, authorKind } = this;
     this.pending = true;
     try {
       // Bound individual responses while allowing browsing beyond 1000 proposals.
       const pages = [];
       for (let offset = 0; offset < limit; offset += 1000) {
-        pages.push(this.fetchSnapshot({ ranking, view, offset, limit: Math.min(1000, limit - offset) }));
+        pages.push(this.fetchSnapshot({ ranking, view, author_kind: authorKind, ...(this.search && { q: this.search }), offset, limit: Math.min(1000, limit - offset) }));
       }
       const snapshots = await Promise.all(pages);
       if (request !== this.serial) return null;
-      if (snapshots.some((page, index) => page.limit !== Math.min(1000, limit - index * 1000))) {
+      if (snapshots.some((page, index) => page.ranking !== ranking || (page.author_kind ?? "all") !== authorKind
+          || page.limit !== Math.min(1000, limit - index * 1000))) {
         throw new Error("The API needs updating. Restart the application and reload this page.");
       }
       const unique = new Map();

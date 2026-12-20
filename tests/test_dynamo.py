@@ -1,5 +1,6 @@
 """Run the same voting contract against a mocked AWS DynamoDB service."""
 
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +32,44 @@ class DynamoTests(test_store.StoreTests):
         self.human, self.human_token = self.store.create_actor("human", "Alex")
         self.agent, self.agent_token = self.store.create_actor("agent", "Helper")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
+
+    def test_concurrent_single_votes_on_different_items_allow_only_one(self):
+        # Moto deep-copies mutable tables per transaction. Serialize individual
+        # mock API calls only. DynamoDB Local exercises real concurrent writes.
+        lock = threading.Lock()
+        call = self.store.client._make_api_call
+
+        def locked_call(*args, **kwargs):
+            with lock:
+                return call(*args, **kwargs)
+
+        with patch.object(self.store.client, "_make_api_call", locked_call):
+            super().test_concurrent_single_votes_on_different_items_allow_only_one()
+
+    def test_backfill_and_bounded_item_reads(self):
+        store = self.store
+        record = store.get("ITEM#" + self.item, "ITEM")
+        for key in store.rank_keys(record, "human"):
+            store.client.delete_item(TableName=store.table, Key=store.encode(key))
+        store.client.delete_item(TableName=store.table, Key=store.encode({"pk": "RANK#meta", "sk": "ready"}))
+        store.client.update_item(TableName=store.table, Key=store.encode({"pk": "ACTOR#" + self.human["id"], "sk": "PROFILE"}),
+                                 UpdateExpression="REMOVE proposal_count")
+        del record["author_kind"]
+        for row in (record, {"pk": "DIRECTORY#items", "sk": self.item}):
+            store.client.put_item(TableName=store.table, Item=store.encode(row))
+        store.vote(self.agent["id"], self.item, True)
+        store.create_item(self.agent["id"], "Next proposal")
+        self.assertEqual(store.snapshot(ranking="agent")["items"][0]["id"], self.item)
+        store.backfill_rankings()
+        store.backfill_rankings()
+        with patch.object(store, "batch", wraps=store.batch) as batch, patch.object(store, "query", wraps=store.query) as query:
+            page = store.snapshot(ranking="agent", limit=1)
+            self.assertEqual(page["items"][0]["id"], self.item)
+            self.assertEqual(page["total_items"], 2)
+            self.assertEqual(len(batch.call_args.args[0]), 1)
+            self.assertNotIn("DIRECTORY#items", [call.args[0] for call in query.call_args_list])
+        store.vote(self.agent["id"], self.item, False)
+        self.assertEqual(len(store.query("RANK#all#agent")), 2)
 
     def test_votes_survive_reopening_the_store(self):
         self.store.vote(self.agent["id"], self.item, True)

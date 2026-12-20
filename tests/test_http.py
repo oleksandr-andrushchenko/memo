@@ -176,6 +176,10 @@ class HTTPTests(unittest.TestCase):
             configured = re.search(r'"(default-src[^"\n]+)"', (root / filename).read_text())[1]
             self.assertEqual(configured, policy, filename)
 
+    def test_initial_html_allows_late_web_fonts_to_replace_fallbacks(self):
+        _, page = self.request("GET", "/")
+        self.assertRegex(html.unescape(page.decode()), r'https://fonts\.googleapis\.com/css2\?[^"]*&display=swap(?:&|")')
+
     def test_initial_html_already_contains_the_api_heading_and_description(self):
         config = {**self.server.config, "title": "A & B: shared commitments", "purpose": "Agree on <clear> next steps."}
         with patch.object(self.server, "config", config):

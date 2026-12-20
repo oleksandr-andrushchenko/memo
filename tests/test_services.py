@@ -12,6 +12,25 @@ import uuid
 
 @unittest.skipUnless(os.environ.get("RUN_SERVICE_TESTS") == "1", "Service tests run in make tests")
 class ServiceTests(unittest.TestCase):
+    def test_concurrent_rank_updates_with_single_vote_limit(self):
+        from app_config import create_store
+        from memo.store import Problem
+        store = create_store()
+        actor = store.create_actor()[0]["id"]
+        ids = [store.create_item(actor, "Concurrent proposal " + str(index)) for index in range(2)]
+
+        def cast(item_id):
+            try:
+                store.vote(actor, item_id, True, allow_multiple_votes=False)
+                return 200
+            except Problem as error:
+                return error.status
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(cast, ids), [200, 409])
+        items = [item for item in store.snapshot(actor)["items"] if item["id"] in ids]
+        self.assertEqual([item["human_votes"] for item in items], [1, 0])
+
     def test_web_proxy_and_two_accounts_with_api_access(self):
         web = os.environ["WEB_TEST_BASE_URL"]
         api = os.environ["API_TEST_BASE_URL"]

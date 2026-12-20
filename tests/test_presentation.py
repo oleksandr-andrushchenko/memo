@@ -74,9 +74,13 @@ class PresentationTests(unittest.TestCase):
         self.assertIn('<meta property="og:url" content="https://memo.example/">', page)
         self.assertNotIn('name="robots"', page)
         self.assertIn('id="memo-title">How should we care for the park?</h1>', page)
-        self.assertIn("Choose the priorities you support.", page)
+        self.assertIn(
+            '<span id="voting-instructions">Choose the priorities you support.</span> '
+            '<span id="intro-voting-rule">Each account can vote for more than one proposal.</span>',
+            page,
+        )
         self.assertIn('id="proposal-button-label">Suggest a park improvement</span>', page)
-        self.assertIn('id="about-intro">Read the plan &amp; share your feedback.</p>', page)
+        self.assertRegex(page, r'<p\b[^>]*\bid="about-intro"[^>]*>Read the plan &amp; share your feedback\.</p>')
 
     def test_preview_uses_purpose_and_stays_out_of_search(self):
         settings = self.settings(APP_STAGE="dev", PUBLIC_URL="https://dev.example/", MEMO_PURPOSE="Agree on a park plan.")
@@ -84,6 +88,20 @@ class PresentationTests(unittest.TestCase):
         self.assertIn('<meta name="description" content="Agree on a park plan.">', page)
         self.assertIn('<meta name="robots" content="noindex">', page)
         self.assertNotIn('rel="canonical"', page)
+
+    def test_optional_site_links_are_independent_and_escaped(self):
+        site_file = self.path / "site.json"
+        for name, other in (("github", "author"), ("author", "github")):
+            key = f"{name}_url"
+            site_file.write_text(json.dumps({key: "https://example.com/?a=1&b=2"}))
+            site = load_config({}, site_file=site_file)["site"]
+            page = render_html(self.template, site)
+            self.assertIn(f'id="{name}-link" href="https://example.com/?a=1&amp;b=2"', page)
+            self.assertIn(f'id="{other}-link" hidden', page)
+            self.assertEqual(render_html(page, self.settings()["site"]), render_html(self.template, self.settings()["site"]))
+            site_file.write_text(json.dumps({key: "javascript:alert(1)"}))
+            with self.assertRaisesRegex(ValueError, key):
+                load_config({}, site_file=site_file)
 
     def test_initial_header_uses_configured_support_and_request_account(self):
         site_file = self.path / "site.json"
@@ -94,7 +112,12 @@ class PresentationTests(unittest.TestCase):
         self.assertIn('id="support-form" class="d-grid" action="https://example.com/support?a=1&amp;b=2"', rendered)
         self.assertIn('id="account-label">Alex &amp; team</span>', rendered)
         self.assertNotRegex(rendered, r'id="sign-out"[^>]*\bhidden\b')
-        self.assertIn('id="ranking-vote-rule">Each account can have one active vote.', rendered)
+        self.assertIn(
+            '<span id="intro-voting-rule">Each account can have one active vote. Withdraw it to vote for another proposal.</span>',
+            rendered,
+        )
+        self.assertRegex(rendered, r'<p\b[^>]*\bid="voting-rule"[^>]*>Each account can have one active vote\.')
+        self.assertNotIn('id="ranking-description"', rendered)
         static = render_html(self.template, site)
         self.assertIn('id="account-label">Account</span>', static)
         self.assertRegex(static, r'id="sign-out"[^>]*\bhidden\b')
@@ -142,20 +165,50 @@ class PresentationTests(unittest.TestCase):
         page = (build(self.path / "site", store=store, settings=self.settings()) / "index.html").read_text()
         snapshot = store.snapshot(ranking="all", view="top", limit=10)
         self.assertEqual(page.count('<article class="item-card card'), 10)
+        self.assertNotRegex(page, r'<article class="item-card[^"]*\bbg-')
         self.assertEqual(page.count('<details class="item-content">'), 10)
         self.assertEqual(len(re.findall(r'<summary class="item-summary\b[^"\n]*"><h3 class="item-title\b[^"\n]*">', page)), 10)
         self.assertNotRegex(page, r'<details[^>]*\bopen\b')
-        self.assertRegex(page, r'</summary><div class="vote-breakdown\b[^"\n]*">.*?</details><button type="button" class="vote-button')
+        self.assertEqual(len(re.findall(
+            r'</summary><div class="item-details\b[^"]*"><p[^>]*>[^<]+</p></div>'
+            r'<div class="vote-breakdown\b[^"]*">.*?</details><button type="button" class="vote-button',
+            page,
+        )), 10)
         for item in snapshot["items"]:
             self.assertIn(f'id="item-{item["id"]}"', page)
             self.assertIn(html.escape(item["title"]), page)
-        self.assertRegex(page, r'<span class="vote-count\b[^"\n]*">3</span>')
+        self.assertEqual([int(count) for count in re.findall(r'<span class="vote-count\b[^"]*">(\d+)</span>', page)],
+                         [item["total_votes"] for item in snapshot["items"]])
         self.assertNotIn("Loading proposals…", page)
         initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
         self.assertEqual((initial["view"], initial["limit"], initial["total_items"], initial["has_more"]), ("top", 10, 25, True))
         self.assertEqual([item["id"] for item in initial["items"]], [item["id"] for item in snapshot["items"]])
         self.assertEqual(initial["messages"], [])
         self.assertEqual(initial["auth"], {"google_enabled": False, "local_email": True, "development_login": True})
+
+    def test_configured_proposal_color_bands_render_in_initial_html(self):
+        bands = [{"count": 3, "color": "primary"}, {"count": 4, "color": "info"}]
+        site_file = self.path / "site.json"
+        site_file.write_text(json.dumps({"proposal_color_bands": bands}))
+        settings = load_config({}, site_file=site_file)
+        store = Store(self.path / "bands.sqlite3")
+        with contextlib.redirect_stdout(io.StringIO()):
+            seed(store)
+        page = (build(self.path / "site", store=store, settings=settings) / "index.html").read_text()
+        cards = re.findall(r'<article class="(item-card[^"]*)"', page)
+        backgrounds = [next((name for name in card.split() if name.startswith("bg-")), None) for card in cards]
+        self.assertEqual(backgrounds, ["bg-primary-subtle"] * 3 + ["bg-info-subtle"] * 4 + [None] * 3)
+        initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
+        self.assertEqual(initial["config"]["proposal_color_bands"], bands)
+
+    def test_invalid_proposal_color_bands_are_rejected(self):
+        site_file = self.path / "site.json"
+        for bands in (None, [{"count": 0, "color": "info"}], [{"count": True, "color": "info"}],
+                      [{"count": 10, "color": "red"}], [{"count": 10}]):
+            with self.subTest(bands=bands):
+                site_file.write_text(json.dumps({"proposal_color_bands": bands}))
+                with self.assertRaisesRegex(ValueError, "proposal_color_bands"):
+                    load_config({}, site_file=site_file)
 
     def test_embedded_results_are_escaped_and_never_contain_personal_session_data(self):
         store = Store(self.path / "escaped.sqlite3")

@@ -82,6 +82,28 @@ class EndpointContract:
         for value in private.split():
             self.assertNotIn(value, " ".join(records.output))
 
+    def test_safe_event_contract_and_temporary_participation_ban(self):
+        with self.assertLogs("memo.events", "INFO") as records:
+            login = self.login()
+            headers = self.bearer(login)
+            actor = login.body["user"]["id"]
+            self.store.auth_put("ban:" + actor, {"blocked": True}, 4102444800)
+            self.expect("POST", "/api/items", {"title": "Secret title"}, headers=headers, status=403)
+            self.expect("GET", "/api/state", headers=headers)
+            self.store.auth_put("ban:" + actor, {"blocked": True}, 1)
+            item = self.expect("POST", "/api/items", {"title": "Secret title"}, headers=headers, status=201).body["id"]
+            for _ in range(2):
+                self.expect("PUT", f"/api/items/{item}/vote", {"supported": True}, headers=headers)
+            self.expect("POST", "/api/ui-events", {"event": "proposal_opened", "item_id": item})
+            for data in ({"event": []}, {"event": "chat_opened", "text": "private"}, {"event": "share_clicked", "platform": "private"}):
+                self.expect("POST", "/api/ui-events", data, status=400)
+        log = " ".join(records.output)
+        self.assertEqual(log.count("vote_added"), 1)
+        self.assertEqual(log.count("proposal_created"), 1)
+        self.assertIn("proposal_opened", log)
+        for value in ("Secret title", "private", self.credentials["email"], login.body["access_token"]):
+            self.assertNotIn(value, log)
+
     def test_health_and_public_state_need_no_account(self):
         self.assertTrue(self.expect("GET", "/api/health").body["ok"])
         state = self.expect("GET", "/api/state").body
@@ -359,7 +381,14 @@ class EndpointContract:
         shared = self.expect("GET", f"/api/state?limit=1&item={items[0]}").body
         self.assertEqual(shared["shared_item"]["id"], items[0])
         self.assertEqual(self.expect("GET", "/api/state?offset=100").body["items"], [])
-        for query in ("view=invalid", "ranking=human", "offset=-1", "offset=no", "limit=no", "limit=0", "limit=1001"):
+        humans = self.expect("GET", "/api/state?author_kind=human").body
+        self.assertEqual((humans["items"], humans["total_items"], humans["stats"]["proposals"]), ([], 0, 3))
+        agents = self.expect("GET", "/api/state?author_kind=agent&ranking=agent&limit=1").body
+        self.assertEqual(agents["items"][0]["id"], items[1])
+        human_votes = self.expect("GET", "/api/state?author_kind=agent&ranking=human&limit=1").body
+        self.assertEqual(human_votes["items"][0]["id"], items[0])
+        self.assertEqual(human_votes["total_items"], 3)
+        for query in ("author_kind=invalid", "view=invalid", "ranking=invalid", "offset=-1", "offset=no", "limit=no", "limit=0", "limit=1001"):
             with self.subTest(query=query):
                 self.expect("GET", "/api/state?" + query, status=400)
 
@@ -479,6 +508,12 @@ class HTTPEndpointTests(EndpointContract, unittest.TestCase):
 
 
 class LambdaEndpointTests(EndpointContract, unittest.TestCase):
+    def test_blocked_cloudfront_viewer(self):
+        from ipaddress import ip_network
+        self.settings["blocked"] = (ip_network("2001:db8::/32"),)
+        self.expect("GET", "/api/state", headers={"X-Memo-Viewer-IP": "2001:db8::1"}, status=403)
+        self.expect("GET", "/api/state", headers={"X-Memo-Viewer-IP": "192.0.2.4"})
+
     def request(self, method, path, data=None, headers=None, raw=None):
         body = raw if raw is not None else json.dumps(data).encode() if data is not None else b""
         parts = urlsplit(path)
