@@ -1,5 +1,12 @@
 # Repository guidelines
 
+## Working principles
+
+- Think before coding. State your assumptions, map the blast radius, and ask when the task is ambiguous. Read the surrounding code before changing it.
+- Simplicity first. Prefer the smallest change that solves the problem. No new abstractions or patterns unless the task needs them.
+- Surgical changes. Touch only what the task requires. Match the surrounding code style; don't reformat or refactor unrelated code.
+- Goal-driven. Define a verifiable success check up front, then loop until it passes.
+
 ## Layout
 
 - `shared/memo/` contains storage, authentication, presentation, and the common HTTP handler.
