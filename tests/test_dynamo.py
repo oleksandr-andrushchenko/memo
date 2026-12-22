@@ -33,7 +33,29 @@ class DynamoTests(test_store.StoreTests):
         self.agent, self.agent_token = self.store.create_actor("agent", "Helper")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
 
+    def test_production_style_tables_keep_audit_and_security_out_of_application_table(self):
+        for name in ("audit_test", "security_test"):
+            self.store.client.create_table(
+                TableName=name, BillingMode="PAY_PER_REQUEST",
+                AttributeDefinitions=[{"AttributeName": key, "AttributeType": "S"} for key in ("pk", "sk")],
+                KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}])
+        store = DynamoStore("contract_test", audit_table="audit_test", security_table="security_test")
+        client = {"ip": "192.0.2.10"}
+        item = store.create_item(self.human["id"], "Second principle", client=client)
+        store.vote(self.agent["id"], item, True, client=client)
+        history = store.history(item)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(len(store.security_events(history[0]["at"][:10])), 2)
+        self.assertEqual(store.query("AUDIT#" + item), [])
+        self.assertEqual(store.query("SECURITY#" + history[0]["at"][:10]), [])
+
+    def test_concurrent_duplicate_votes_count_once(self):
+        self.run_concurrent(super().test_concurrent_duplicate_votes_count_once)
+
     def test_concurrent_single_votes_on_different_items_allow_only_one(self):
+        self.run_concurrent(super().test_concurrent_single_votes_on_different_items_allow_only_one)
+
+    def run_concurrent(self, test):
         # Moto deep-copies mutable tables per transaction. Serialize individual
         # mock API calls only. DynamoDB Local exercises real concurrent writes.
         lock = threading.Lock()
@@ -44,7 +66,61 @@ class DynamoTests(test_store.StoreTests):
                 return call(*args, **kwargs)
 
         with patch.object(self.store.client, "_make_api_call", locked_call):
-            super().test_concurrent_single_votes_on_different_items_allow_only_one()
+            test()
+        self.assertTrue(self.store.rebuild_totals())
+
+    def test_counter_rebuild_is_guarded_and_read_only_by_default(self):
+        store = self.store
+        store.visit("visitor")
+        store.visit("visitor")
+        store.vote(self.human["id"], self.item, True)
+        expected = store.snapshot()
+        key = {"pk": "STATS", "sk": "site"}
+        store.client.delete_item(TableName=store.table, Key=store.encode(key))
+        self.assertFalse(store.rebuild_totals())
+        self.assertIsNone(store.get(**key))
+        self.assertEqual(store.snapshot()["stats"], expected["stats"])
+        self.assertTrue(store.rebuild_totals(apply=True))
+        self.assertEqual(store.snapshot()["visitors"], 1)
+        store.client.update_item(TableName=store.table, Key=store.encode(key),
+                                 UpdateExpression="SET human_votes=:bad", ExpressionAttributeValues=store.encode({":bad": 9}))
+        self.assertFalse(store.rebuild_totals())
+        count = store.count_totals
+
+        def concurrent(**kwargs):
+            totals = count(**kwargs)
+            store.vote(self.agent["id"], self.item, True)
+            return totals
+
+        with patch.object(store, "count_totals", concurrent), self.assertRaises(test_store.Problem):
+            store.rebuild_totals(apply=True)
+        self.assertTrue(store.rebuild_totals(apply=True))
+        self.assertEqual(store.snapshot()["stats"]["agent"]["votes"], 1)
+        self.assertEqual(store.snapshot()["stats"]["human"]["votes"], 1)
+
+    def test_page_reads_only_visible_profiles_and_votes(self):
+        store = self.store
+        store.create_actor("agent", "Unrelated")
+        store.message(self.agent["id"], "In chat")
+        store.create_item(self.human["id"], "A second proposal")
+        cursor = store.snapshot(limit=1)["next_cursor"]
+        with patch.object(store, "query", wraps=store.query) as query, patch.object(store, "batch", wraps=store.batch) as batch:
+            store.snapshot(self.agent["id"], limit=1, cursor=cursor)
+        self.assertEqual([call.args[0] for call in query.call_args_list], ["RANK#all#human", "CHAT#main"])
+        self.assertEqual(query.call_args_list[0].kwargs["limit"], 1)
+        self.assertTrue(query.call_args_list[0].kwargs["after"])
+        self.assertEqual([len(call.args[0]) for call in batch.call_args_list], [1, 2, 1])
+
+    def test_already_ranked_legacy_items_remain_searchable_during_backfill(self):
+        store = self.store
+        key = {"pk": "DIRECTORY#items", "sk": self.item}
+        store.client.put_item(TableName=store.table, Item=store.encode({**key, "author_kind": "human"}))
+        self.assertEqual(store.snapshot(search="REPORT")["total_items"], 1)
+        store.backfill_rankings()
+        self.assertTrue(store.get(**key)["search_indexed"])
+        self.assertEqual(store.snapshot(search="REPORT")["total_items"], 1)
+        self.assertEqual(store.snapshot(search="REPORT", author_kind="agent")["total_items"], 0)
+        self.assertTrue(store.rebuild_totals())
 
     def test_backfill_and_bounded_item_reads(self):
         store = self.store

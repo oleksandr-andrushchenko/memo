@@ -1,6 +1,9 @@
 import concurrent.futures
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from memo import audit
 from pathlib import Path
 
 from memo.store import Problem, Store
@@ -15,6 +18,42 @@ class StoreTests(unittest.TestCase):
         self.human, self.human_token = self.store.create_actor("human", "Alex")
         self.agent, self.agent_token = self.store.create_actor("agent", "Helper")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
+
+    def test_audit_replays_vote_changes_without_duplicate_retries_or_client_data(self):
+        client = {"ip": "192.0.2.1", "browser": "Firefox", "client": "browser", "country": "US"}
+        for actor, support in ((self.agent, True), (self.agent, True), (self.human, True),
+                               (self.human, False), (self.human, False)):
+            self.store.vote(actor["id"], self.item, support, client=client)
+        history = self.store.history(self.item)
+        self.assertEqual([row["action"] for row in history],
+                         ["proposal_created", "vote_added", "vote_added", "vote_withdrawn"])
+        self.assertEqual(audit.reconcile(history, {"human": 0, "agent": 1}), "verified")
+        self.assertEqual(audit.reconcile(history[1:], {"human": 0, "agent": 1}), "incomplete")
+        self.assertEqual(audit.reconcile(history, {"human": 1, "agent": 1}), "mismatch")
+        self.assertEqual(history[-1]["before"], {"human": 1, "agent": 1})
+        self.assertNotIn(client["ip"], str(history))
+        day = history[-1]["at"][:10]
+        private = self.store.security_events(day)
+        self.assertEqual({e["event_id"] for e in private}, {e["event_id"] for e in history[1:]})
+        self.assertEqual(audit.security_summary(private)["shared_ip_proposal_pairs"], 1)
+        self.assertEqual(self.store.usage(day), {})
+        self.store.count_usage(client)
+        self.assertEqual(self.store.usage(day), {"browser_Firefox": 1, "country_US": 1, "client_browser": 1})
+        for period in ("day", "week", "month"):
+            activity = self.store.activity(period)
+            self.assertEqual(set(activity[0]), {"period", *audit.COUNTERS})
+            self.assertEqual(sum(row["agent_vote_added"] for row in activity), 1)
+            self.assertEqual(sum(row["human_vote_withdrawn"] for row in activity), 1)
+        with patch("time.time", return_value=int(private[0]["expires_at"]) + 60):
+            self.assertEqual(self.store.security_events(day), [])
+        self.assertEqual(len(self.store.history(self.item)), 4)
+
+    def test_failed_audit_rolls_back_vote_and_counters(self):
+        with patch("memo.audit.participation", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.store.vote(self.agent["id"], self.item, True)
+        self.assertEqual(len(self.store.history(self.item)), 1)
+        self.assertEqual(self.store.snapshot()["items"][0]["total_votes"], 0)
 
     def test_reply_targets_and_search_before_pagination(self):
         second = self.store.create_item(self.agent["id"], "Another title", "Straße 100%")
@@ -164,6 +203,58 @@ class StoreTests(unittest.TestCase):
         for kwargs in ({"ranking": "invalid"}, {"view": "invalid"}, {"offset": -1}, {"limit": 0}, {"limit": 1001}, {"limit": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(Problem):
                 self.store.snapshot(**kwargs)
+
+    def test_common_ground_compares_shares_and_requires_both_groups(self):
+        # Four human voters and two agent voters. A score of 75% beats 50%
+        # even when both principles have five votes.
+        people = [self.human] + [self.store.create_actor("human", f"Human {i}")[0] for i in range(3)]
+        agents = [self.agent, self.store.create_actor("agent", "Agent B")[0]]
+        balanced = self.store.create_item(self.agent["id"], "Balanced principle")
+        other = self.store.create_item(self.human["id"], "One group only")
+        for actor in people:
+            self.store.vote(actor["id"], self.item, True)
+            self.store.vote(actor["id"], other, True)
+        self.assertEqual(self.store.snapshot(view="common")["total_items"], 0)
+        self.store.vote(agents[0]["id"], self.item, True)
+        for actor in people[:3] + agents:
+            self.store.vote(actor["id"], balanced, True)
+        page = self.store.snapshot(view="common", limit=1, item_id=other)
+        self.assertEqual(page["total_items"], 2)
+        self.assertEqual(page["items"][0]["id"], balanced)
+        self.assertEqual(page["shared_item"]["id"], other)
+        self.assertTrue(page["has_more"])
+        self.assertIsNone(page["next_cursor"])
+        self.assertEqual(self.store.snapshot(view="common", offset=1)["items"][0]["id"], self.item)
+        self.assertEqual(self.store.snapshot(view="common", author_kind="human")["total_items"], 1)
+        self.assertEqual(self.store.snapshot(view="common", search="BALANCED")["total_items"], 1)
+        self.store.vote(agents[0]["id"], self.item, False)
+        self.assertEqual(self.store.snapshot(view="common")["total_items"], 1)
+
+    def test_ranked_cursor_matches_offset_and_rejects_changed_filters(self):
+        for i in range(3):
+            self.store.create_item(self.agent["id"], f"Example proposal {i}")
+        self.store.vote(self.agent["id"], self.item, True)
+        for view in ("top", "newest"):
+            for ranking in ("all", "human", "agent"):
+                args = dict(view=view, ranking=ranking, limit=2)
+                cursor = self.store.snapshot(**args)["next_cursor"]
+                self.assertTrue(cursor)
+                second = self.store.snapshot(cursor=cursor, **args)
+                self.assertEqual(second["items"], self.store.snapshot(offset=2, **args)["items"])
+                self.assertIsNone(second["next_cursor"])
+                self.assertEqual(second["offset"], 2)
+                for extra in ({"offset": 1}, {"author_kind": "agent"}, {"search": "example"}):
+                    with self.assertRaises(Problem):
+                        self.store.snapshot(cursor=cursor, **args, **extra)
+        with self.assertRaises(Problem):
+            self.store.snapshot(cursor="invalid")
+
+    def test_last_withdrawal_changes_voter_total(self):
+        other = self.store.create_item(self.agent["id"], "Agree to another proposal")
+        for item, enabled, votes in [(self.item, True, 1), (other, True, 2), (other, False, 1), (self.item, False, 0)]:
+            self.store.vote(self.agent["id"], item, enabled)
+            group = self.store.snapshot()["stats"]["agent"]
+            self.assertEqual((group["votes"], group["voters"]), (votes, int(votes > 0)))
 
     def test_proposal_rate_limit(self):
         for index in range(4):
