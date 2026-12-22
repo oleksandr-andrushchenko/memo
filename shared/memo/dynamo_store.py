@@ -246,6 +246,7 @@ class DynamoStore:
         self.initialize_totals()
         try:
             self.transact([self.put_action(key), self.totals_action(visitors=1)])
+            return True
         except ClientError:
             if not self.get(**key):
                 raise

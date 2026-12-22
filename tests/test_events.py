@@ -5,7 +5,7 @@ import logging
 import unittest
 from unittest.mock import Mock, patch
 
-from memo.events import configure, event, logger, runtime_settings, ui_event
+from memo.events import configure, diagnostic, event, failure, logger, message_parts, rejection, runtime_settings, ui_event
 from memo.store import Problem
 
 
@@ -13,27 +13,74 @@ class EventTests(unittest.TestCase):
     def tearDown(self):
         configure({})
 
-    def test_telegram_opt_in_threshold_chunks_and_failure_redaction(self):
+    def test_telegram_opt_in_threshold_and_idempotent_configuration(self):
         with patch("memo.events.urllib.request.urlopen") as send:
+            send.return_value.__enter__.return_value.read.return_value = b'{"ok":true,"result":{}}'
             configure({})
             event("login")
             send.assert_not_called()
             settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id"}
-            configure(settings)
-            configure(settings)
+            for _ in range(2):
+                configure(settings, stage="prod", project="Human–AI Memorandum")
+            event("vote_added", {"id": "private-user", "kind": "human"}, item_id="a" * 32)
+            diagnostic("/api/state?q=secret", 200)
+            send.assert_called_once()
+            payload = json.loads(send.call_args.args[0].data)
+            self.assertEqual(send.call_args.kwargs["timeout"], 2)
+            self.assertEqual(payload["chat_id"], "fake-id")
+            self.assertTrue(payload["link_preview_options"]["is_disabled"])
+            self.assertIn("🔵 Human–AI Memorandum [prod] · INFO", payload["text"])
+            self.assertIn("Vote added · human", payload["text"])
+            self.assertIn("a" * 32, payload["text"])
+            self.assertNotIn("private-user", payload["text"])
+            configure({**settings, "TELEGRAM_LOG_LEVEL": "WARNING"})
+            event("login")
+            rejection(429, "/api/auth/login?code=private")
+            self.assertEqual(send.call_count, 2)
+            warning = json.loads(send.call_args.args[0].data)["text"]
+            self.assertIn("auth/login · HTTP 429", warning)
+            self.assertNotIn("private", warning)
+            configure({**settings, "TELEGRAM_LOG_LEVEL": "off"})
+            event("login")
+            self.assertEqual(send.call_count, 2)
+
+    def test_diagnostics_exclude_raw_paths_provider_errors_and_stack_info(self):
+        settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id", "TELEGRAM_LOG_LEVEL": "debug"}
+        with patch("memo.events.send_message") as send:
+            configure(settings, project="fake-token")
+            diagnostic("/api/state?q=private", 200)
+            rejection(403, "/api/auth/google/callback?code=private")
+            rejection(404, "/private")
+            failure("API request failed", ValueError("private"))
+            logger.error("private", stack_info=True, extra={"context": "private"})
+            self.assertEqual(send.call_count, 5)
+            alerts = " ".join(call.args[-1] for call in send.call_args_list)
+            self.assertIn("DEBUG", alerts)
+            self.assertIn("auth/google/callback", alerts)
+            self.assertIn("ValueError", alerts)
+            for hidden in ("fake-token", "private", "Stack (most recent"):
+                self.assertNotIn(hidden, alerts)
+
+    def test_telegram_chunks_and_rejections_never_expose_credentials(self):
+        message = "A" + "😀" * 4001
+        chunks = list(message_parts(message))
+        self.assertEqual(len(chunks), 3)
+        self.assertEqual("".join(chunks), message)
+        self.assertTrue(all(len(chunk.encode("utf-16-le")) <= 8000 for chunk in chunks))
+        settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id"}
+        with patch("memo.events.urllib.request.urlopen") as send, contextlib.redirect_stderr(io.StringIO()) as errors:
+            configure({**settings, "TELEGRAM_LOG_LEVEL": "typo"})
             event("login")
             send.assert_not_called()
-            logger.warning("😀" * 4001)
-            chunks = [json.loads(call.args[0].data)["text"] for call in send.call_args_list]
-            self.assertEqual(len(chunks), 3)
-            self.assertEqual("".join(chunks), "WARNING " + "😀" * 4001)
-            self.assertTrue(all(len(chunk.encode("utf-16-le")) <= 8000 for chunk in chunks))
-            configure({**settings, "TELEGRAM_LOG_LEVEL": "info"})
+            configure(settings)
+            send.return_value.__enter__.return_value.read.return_value = b'{"ok":false,"description":"private"}'
+            event("login")
             send.side_effect = TimeoutError("fake-token")
-            with contextlib.redirect_stderr(io.StringIO()) as errors:
-                event("login")
-            self.assertEqual(errors.getvalue(), "Telegram delivery failed\n")
-            self.assertEqual(send.call_count, 4)
+            event("login")
+            self.assertIn("Invalid TELEGRAM_LOG_LEVEL", errors.getvalue())
+            self.assertEqual(errors.getvalue().count("Telegram delivery failed"), 2)
+            self.assertNotIn("fake-token", errors.getvalue())
+            self.assertNotIn("private", errors.getvalue())
 
     def test_runtime_rejects_plaintext_and_never_uses_env_fallback(self):
         client = Mock()

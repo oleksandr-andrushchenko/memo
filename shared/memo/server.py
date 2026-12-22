@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from app_config import config, create_store
 from . import audit
 from .assets import ASSETS as PUBLIC_ASSETS, brand_assets
-from .events import configure, event, logger, rejection, runtime_settings, ui_event
+from .events import configure, diagnostic, event, failure, logger, rejection, runtime_settings, ui_event
 from .presentation import generated_assets, render_html
 from .auth import Auth, SESSION_SECONDS
 from .store import Problem, Store
@@ -34,6 +34,7 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
         if content_type.startswith("application/json"):
             body = json.dumps(body).encode()
+        diagnostic(self.path, status)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -96,7 +97,8 @@ class Handler(BaseHTTPRequestHandler):
     def record_visit(self):
         visitor = self.cookies().get("memo_visitor")
         token = visitor.value if visitor and re.fullmatch(r"[A-Za-z0-9_-]{40,60}", visitor.value) else secrets.token_urlsafe(32)
-        self.server.store.visit(token)
+        if self.server.store.visit(token):
+            event("visitor_added")
         return self.cookie("memo_visitor", token, 31536000)
 
     def body(self):
@@ -125,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.server.store.record_security(audit.security_record(action, self.client_details(), actor))
         except Exception as error:
-            logger.error("Security event unavailable (%s)", type(error).__name__)
+            failure("Security event unavailable", error)
 
     def dispatch(self):
         self.request_actor = None
@@ -195,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect("/#auth=success", [clear, self.cookie("memo_session", result["access_token"], SESSION_SECONDS)])
             except Problem as error:
                 self.security("authentication_failed")
-                rejection(error.status)
+                rejection(error.status, path)
                 return self.redirect("/#auth=error", [clear])
         if self.command == "POST" and path.startswith("/api/auth/"):
             data = self.body()
@@ -204,8 +206,8 @@ class Handler(BaseHTTPRequestHandler):
             action = path.removeprefix("/api/auth/")
             if action in actions:
                 result = actions[action](data)
+                event(action)
                 if action in ("register", "confirm"):
-                    event(action)
                     self.security(action)
                 return self.respond(200, result)
             if action == "login":
@@ -227,6 +229,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {"ok": True}, cookie="")
             if action == "google/start":
                 result, binding = auth.google_start(data)
+                event("google/start")
                 return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, 600, "Lax")])
             raise Problem("Not found", 404)
         if self.command == "GET" and path == "/api/activity":
@@ -312,16 +315,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.dispatch()
         except Problem as error:
-            rejection(error.status)
+            rejection(error.status, self.path)
             self.respond(error.status, {"error": str(error)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except sqlite3.OperationalError:
-            rejection(503)
+            rejection(503, self.path)
             self.respond(503, {"error": "Storage is busy. Please retry shortly"})
         except Exception as error:
             # Provider errors can contain credentials or raw request bodies.
-            logger.error("Request failed (%s)", type(error).__name__)
+            failure("Request failed", error)
             self.respond(500, {"error": "Something went wrong. Please try again"})
 
     do_GET = handle_request
@@ -353,7 +356,7 @@ def main():
     args = parser.parse_args()
     server = create_server(Store(args.db) if args.db else create_store(), host=args.host, port=args.port)
     logging.basicConfig(level=logging.WARNING)
-    server.blocked = configure(runtime_settings())
+    server.blocked = configure(runtime_settings(), stage=config["app_stage"], project=config["site"]["project_name"])
     server.allowed_hosts.update(filter(None, config["allowed_hosts"].split(",")))
     server.allowed_origin = config["allowed_origin"]
     print(f"Memo is running at http://localhost:{server.server_address[1]} ({config['storage_backend']})", flush=True)

@@ -249,7 +249,7 @@ class Store:
 
     def visit(self, token):
         with self.connection(write=True) as db:
-            db.execute("INSERT OR IGNORE INTO visitors VALUES (?)", (self.token_hash(token),))
+            return db.execute("INSERT OR IGNORE INTO visitors VALUES (?)", (self.token_hash(token),)).rowcount > 0
 
     def authenticate(self, token):
         if not isinstance(token, str) or not token or len(token) > 200:

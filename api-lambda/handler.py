@@ -5,18 +5,20 @@ import hmac
 import io
 import json
 import os
+import time
 from email.message import Message
 from ipaddress import ip_address
 from types import SimpleNamespace
 
 from app_config import config, create_store
 from memo import audit
-from memo.events import configure, logger, rejection, runtime_settings
+from memo.events import configure, diagnostic, failure, rejection, runtime_settings
 from memo.server import Handler
 from memo.store import Problem
 from memo.auth import Auth, SESSION_SECONDS
 
 _store = None
+_refresh_at = 0
 
 
 class LambdaRequest(Handler):
@@ -57,6 +59,7 @@ class LambdaRequest(Handler):
         return audit.client_details(self.headers, address, edge=self.trusted_edge)
 
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
+        diagnostic(self.path, status)
         if content_type.startswith("text/html"):
             payload = "" if self.command == "HEAD" else body.decode("utf-8")
         else:
@@ -79,21 +82,27 @@ def handle_event(event, store, settings):
             raise Problem("Not found", 404)
         request.dispatch()
     except Problem as error:
-        rejection(error.status)
+        rejection(error.status, request.path)
         request.respond(error.status, {"error": str(error)})
     except Exception as error:
-        logger.error("API request failed (%s)", type(error).__name__)
+        failure("API request failed", error)
         request.respond(503, {"error": "The service is temporarily unavailable. Please retry"})
     return request.result
 
 
 def handler(event, context):
-    global _store
-    if _store is None:
+    global _store, _refresh_at
+    if _store is None or time.monotonic() >= _refresh_at:
         try:
-            config["blocked"] = configure(runtime_settings(os.getenv("PROD_CONFIG_PREFIX", "")))
-            _store = create_store(config)
+            settings = runtime_settings(os.getenv("PROD_CONFIG_PREFIX", ""))
+            config["blocked"] = configure(settings, stage=config["app_stage"], project=config["site"]["project_name"])
+            if _store is None:
+                _store = create_store(config)
         except Exception as error:
-            logger.error("Initialization failed (%s)", type(error).__name__)
-            return {"statusCode": 503, "body": json.dumps({"error": "Service unavailable"})}
+            # Stop forwarding to a potentially revoked destination. Retain the last IP block list.
+            configure({})
+            failure("Runtime configuration failed", error)
+            if _store is None:
+                return {"statusCode": 503, "body": json.dumps({"error": "Service unavailable"})}
+        _refresh_at = time.monotonic() + 60
     return handle_event(event, _store, config)

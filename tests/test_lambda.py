@@ -3,9 +3,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import handler
 from app_config import load_config
 from handler import handle_event
+from memo.events import configure, event
 from memo.store import Store
 from auth_helpers import email_code
 
@@ -34,6 +37,52 @@ class LambdaTests(unittest.TestCase):
         }
         response = handle_event(event, self.store, self.settings)
         return response, json.loads(response["body"])
+
+    def test_warm_refresh_retains_ip_rules_and_stops_alerts_on_failure(self):
+        settings = {"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing", "IP_BLACKLIST": "192.0.2.1"}
+        self.addCleanup(configure, {})
+        with patch.object(handler, "config", self.settings), patch.object(handler, "_store", None), \
+                patch.object(handler, "_refresh_at", 0), patch.object(handler, "create_store", return_value=self.store), \
+                patch.object(handler, "runtime_settings", side_effect=[settings, TimeoutError("secret"), settings]) as read, \
+                patch.object(handler, "handle_event", return_value={}), patch("memo.events.send_message") as send:
+            handler.handler({}, None)
+            event("login")
+            handler.handler({}, None)
+            read.assert_called_once()
+            handler._refresh_at = 0
+            with self.assertLogs(level="ERROR") as logged:
+                handler.handler({}, None)
+            self.assertNotIn("secret", str(logged.output))
+            event("login")
+            send.assert_called_once()
+            self.assertEqual(str(handler.config["blocked"][0]), "192.0.2.1/32")
+            handler._refresh_at = 0
+            handler.handler({}, None)
+            event("login")
+            self.assertEqual(send.call_count, 2)
+
+    def test_alerts_cover_new_visitors_auth_and_only_changed_votes(self):
+        self.addCleanup(configure, {})
+        with patch("memo.events.send_message") as send:
+            configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"})
+            visit, _ = self.request("POST", "/api/session", {})
+            self.request("POST", "/api/session", {}, [visit["cookies"][0].split(";")[0]])
+            response, _ = self.login()
+            cookies = [response["cookies"][0].split(";")[0]]
+            _, item = self.request("POST", "/api/items", {"title": "Private example"}, cookies)
+            for support in (True, True, False, False):
+                self.request("PUT", "/api/items/" + item["id"] + "/vote", {"supported": support}, cookies)
+            self.request("POST", "/api/messages", {"text": "Private message"}, cookies)
+            self.request("POST", "/api/ui-events", {"event": "statistics_opened"})
+            self.request("POST", "/api/auth/logout", {}, cookies)
+            self.request("GET", "/api/state")
+            alerts = [call.args[-1] for call in send.call_args_list]
+            for label in ("New browser visitor", "Account registered", "Email confirmed", "Signed in", "Principle proposed",
+                          "Vote added", "Vote withdrawn", "Chat message posted", "Browser · statistics opened", "Signed out"):
+                self.assertEqual(sum(label in text for text in alerts), 1, label)
+            self.assertEqual(len(alerts), 10)
+            for private in ("Private", "example.test", cookies[0]):
+                self.assertNotIn(private, str(alerts))
 
     def test_optional_usage_only_counts_explicitly_enabled_requests(self):
         from datetime import datetime, timezone

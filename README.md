@@ -483,11 +483,12 @@ polls stay quiet. Rate limits log at WARNING and server failures at ERROR.
 Events can include opaque actor and proposal IDs and participant types. They
 exclude search strings, message bodies, proposal text and credentials
 
-Set both `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to enable forwarding.
-`TELEGRAM_LOG_LEVEL` defaults to WARNING. Choose INFO to include interactions,
-ERROR for failures, or OFF to disable. Delivery is synchronous with a two-second
-timeout per chunk. Delivery errors do not fail the action. Use local environment
-variables in development and encrypted parameters in production
+Follow the [Telegram administrator setup](docs/telegram-alerts.md) to connect a
+dedicated private chat with `python3 scripts/telegram_alerts.py setup`. INFO is
+the default once both credentials are present. The production API refreshes
+settings on requests at most once per minute. Delivery is synchronous and best
+effort. Telegram receives a separate summary without raw logs, account IDs,
+addresses, browser metadata, credentials or user text
 
 `IP_BLACKLIST` accepts comma-separated IPv4 or IPv6 addresses and CIDR ranges.
 The API checks the peer and the viewer address set by CloudFront. Static S3

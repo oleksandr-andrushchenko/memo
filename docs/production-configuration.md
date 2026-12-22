@@ -81,8 +81,9 @@ Migration needs scoped `ssm:GetParameters`, `ssm:GetParameter` and
 `ssm:PutParameter` plus appropriate key access. Deployment and maintenance
 read parameters under the shared lock. Only maintenance needs the application
 stack outputs. The Lambda role has read access to the four runtime parameters
-for Telegram and IP blocking. They load on cold start. Warm environments keep
-their settings until recycled. The browser receives none of these values
+for Telegram and IP blocking. They load on cold start and refresh on the first
+request after 60 seconds. The browser receives none of these values. See the
+[private Telegram connection guide](telegram-alerts.md) for setup and controls
 
 ## Release and recovery
 
