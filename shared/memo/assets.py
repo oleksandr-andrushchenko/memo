@@ -39,7 +39,10 @@ def brand_assets(site):
     brand = site.get("brand_icon", "document")
     if brand not in ("human-ai", "document"):
         raise ValueError("Unknown brand_icon")
-    return {
+    assets = {
         "/" + name: (f"static/branding/{brand}/{name}", "image/svg+xml" if name.endswith(".svg") else "image/png")
         for name in ("favicon.svg", "favicon-48.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "social.png")
     }
+    if brand == "human-ai":
+        assets["/intro.svg"] = ("static/branding/human-ai/intro.svg", "image/svg+xml")
+    return assets

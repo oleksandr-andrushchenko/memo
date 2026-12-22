@@ -205,6 +205,7 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `project_name` | Memo (header, About dialog, sharing and app name) |
 | `short_name` | Project name for saved shortcuts |
 | `brand_icon` | `document` when omitted. Select `human-ai` for the H+A icons and matching social artwork |
+| `contact_socials` | Verified public profiles shown in the footer and production JSON-LD `sameAs`. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
 | `seo_title` | The page heading followed by the project name |

@@ -31,7 +31,10 @@ def build(output=None, *, store=None, snapshot=None, settings=None):
         (output / "sitemap.xml").unlink(missing_ok=True)
     for path, (body, _) in generated.items():
         (output / path.lstrip("/")).write_bytes(body)
-    for path, (source, _) in {**ASSETS, **brand_assets(site)}.items():
+    assets = {**ASSETS, **brand_assets(site)}
+    if "/intro.svg" not in assets:
+        (output / "intro.svg").unlink(missing_ok=True)
+    for path, (source, _) in assets.items():
         target = output / path.lstrip("/")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / source, target)

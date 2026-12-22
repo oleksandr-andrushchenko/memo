@@ -21,7 +21,8 @@ class ToolingTests(unittest.TestCase):
         self.root = Path(self.directory.name)
 
     def test_build_outputs_exclude_secrets_and_runtime_files(self):
-        site = build_site(self.root / "site", store=Store(self.root / "build.sqlite3"))
+        settings = load_config({}, self.root / "site.json")
+        site = build_site(self.root / "site", store=Store(self.root / "build.sqlite3"), settings=settings)
         self.assertEqual({path.name for path in site.iterdir()}, {"index.html", "styles.css", "scripts.js", "share.mjs", "feed.mjs", "auth.mjs", "forms.mjs", "favicon.svg", "favicon-48.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "social.png", "site.webmanifest", "robots.txt", "vendor"})
         package = build_lambda(self.root / "code")
         first = package.read_bytes()

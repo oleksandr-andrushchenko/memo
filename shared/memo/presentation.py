@@ -84,8 +84,32 @@ def without_final_period(text):
     return text[:-1] if len(text) > 1 and text.endswith(".") and not text.endswith("..") else text
 
 
+SOCIAL_PROFILES = {
+    "telegram": ("Telegram", r"t\.me/(?!\w*bot/?$)[a-z]\w{4,31}"),
+    "facebook": ("Facebook", r"(?:www\.)?facebook\.com/(?:profile\.php\?id=[0-9]+|(?!profile\.php)[a-z0-9.]+)"),
+    "instagram": ("Instagram", r"(?:www\.)?instagram\.com/[\w.]+"),
+    "threads": ("Threads", r"(?:www\.)?threads\.(?:com|net)/@[\w.]+"),
+    "twitter-x": ("X", r"(?:www\.)?x\.com/\w{1,15}"),
+    "linkedin": ("LinkedIn", r"(?:www\.)?linkedin\.com/company/[\w-]+"),
+}
+
+
 def normalize_site(site):
     site = dict(site)
+    links = site.get("contact_socials", [])
+    if not isinstance(links, list):
+        raise ValueError("contact_socials must be a list")
+    profiles = {}
+    for link in links:
+        icon = link.get("icon") if isinstance(link, dict) else None
+        if not isinstance(icon, str) or icon not in SOCIAL_PROFILES or icon in profiles:
+            raise ValueError("contact_socials needs a unique supported icon per profile")
+        name, pattern = SOCIAL_PROFILES[icon]
+        url = link.get("url")
+        if not isinstance(url, str) or not re.fullmatch("https://" + pattern + "/?", url, re.ASCII | re.I):
+            raise ValueError(f"Invalid contact_socials URL for {name}")
+        profiles[icon] = {"icon": icon, "name": name, "url": url}
+    site["contact_socials"] = list(profiles.values())
     measurement_id = site.get("google_analytics_id", "")
     if not isinstance(measurement_id, str) or (measurement_id and not re.fullmatch(r"G-[A-Z0-9]+", measurement_id)):
         raise ValueError("google_analytics_id must be blank or a GA4 measurement ID starting with G-")
@@ -181,6 +205,8 @@ def render_metadata(site):
                   "url": canonical, "description": summary, "image": image}
         if short != name:
             schema["alternateName"] = short
+        if site.get("contact_socials"):
+            schema["sameAs"] = [link["url"] for link in site["contact_socials"]]
         structured = json.dumps(schema).replace("<", r"\u003c")
         tags.extend([
             '<meta name="robots" content="max-image-preview:large">',
@@ -205,10 +231,21 @@ def render_metadata(site):
 
 def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=False):
     site = normalize_site(site)
+    links = " ".join(
+        f'<a href="{html.escape(link["url"])}" target="_blank" rel="me noopener noreferrer">{link["name"]}</a>'
+        for link in site["contact_socials"]
+    )
+    social_nav = f'<nav aria-label="Follow us" class="main-column d-flex flex-wrap gap-3 mb-3">{links}</nav>' if links else ""
+    template = re.sub(r"(?<=<!-- contact-socials:start -->).*?(?=<!-- contact-socials:end -->)",
+                      lambda _: social_nav, template, count=1, flags=re.DOTALL)
     if site.get("mode") == "prod" and site.get("google_analytics_id"):
         template = template.replace('id="google-analytics" hidden', f'id="google-analytics" data-id="{site["google_analytics_id"]}"')
     if site.get("mode") == "prod" and site.get("clarity_project_id"):
         template = template.replace('id="microsoft-clarity" hidden', f'id="microsoft-clarity" data-id="{site["clarity_project_id"]}"')
+    if site.get("brand_icon") == "human-ai":
+        template = template.replace(
+            "<!-- intro-art -->", '<img class="intro-art" src="/intro.svg" width="514" height="484" alt="">',
+        )
     vote_rule = (
         "Each account can support more than one principle"
         if site.get("allow_multiple_votes", True)

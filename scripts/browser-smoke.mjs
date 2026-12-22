@@ -125,6 +125,7 @@ try {
 from app_config import config
 from memo.server import main
 
+config["site"]["brand_icon"] = "human-ai"
 config["site"]["github_url"] = "https://github.com/example/memo"
 config["site"]["author_url"] = "https://example.com/about"
 config["site"]["proposal_color_bands"] = [{"count": 5, "color": color} for color in ("gold", "silver", "bronze")]
@@ -250,6 +251,10 @@ main()
   await cdp.evaluate(page, "document.activeElement.blur()");
   assert.equal(await cdp.evaluate(page, "window.__requestedViews.every(view => view === 'top')"), true, "other tabs must not preload");
   const intro = await cdp.evaluate(page, `({ ...window.__intro, after: ['#memo-title', '#memo-purpose'].map(selector => { const element = document.querySelector(selector); return { text: element.textContent, left: element.getBoundingClientRect().left, top: element.getBoundingClientRect().top }; }) })`);
+  const artWidth = "document.querySelector('.intro-art').getBoundingClientRect().width";
+  await cdp.until(page, "document.querySelector('.intro-art')?.naturalWidth > 0", "loaded intro illustration");
+  const desktopArtWidth = await cdp.evaluate(page, artWidth);
+  assert.ok(desktopArtWidth > 0);
   assert.equal(intro.mutations, 0, "initial live data must not rewrite the heading or description");
   intro.before.forEach((before, index) => {
     assert.equal(intro.after[index].text, before.text);
@@ -494,6 +499,8 @@ main()
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page);
   await delay(100);
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
+  const mobileArtWidth = await cdp.evaluate(page, artWidth);
+  assert.ok(mobileArtWidth > 0 && mobileArtWidth < desktopArtWidth);
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-card').getBoundingClientRect().bottom < window.innerHeight"), true, "leading proposal should be visible on mobile arrival");
   assert.equal(await cdp.evaluate(page, "document.documentElement.scrollWidth <= window.innerWidth"), true, "mobile page must not overflow horizontally");
   assert.equal(await cdp.evaluate(page, filtersHidden), true);

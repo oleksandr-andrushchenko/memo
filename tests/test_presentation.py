@@ -26,6 +26,30 @@ class PresentationTests(unittest.TestCase):
     def settings(self, **values):
         return load_config({"MEMO_DB": str(self.path / "test.sqlite3"), **values}, site_file=self.path / "unused.json")
 
+    def test_public_social_profiles_match_metadata_and_footer(self):
+        site = dict(self.settings()["site"], public_url="https://example.org", mode="prod")
+        profiles = {"telegram": "t.me/SampleOrg", "instagram": "www.instagram.com/sample.org/",
+                    "facebook": "www.facebook.com/SampleOrg", "threads": "www.threads.com/@sample.org",
+                    "linkedin": "www.linkedin.com/company/sample-org/", "twitter-x": "x.com/SampleOrg"}
+        links = [{"icon": icon, "url": "https://" + path} for icon, path in profiles.items()]
+        page = render_html(self.template, dict(site, contact_socials=links))
+        schema = json.loads(page.split('type="application/ld+json">')[1].split("</script>")[0])
+        self.assertEqual(schema["sameAs"], [link["url"] for link in links])
+        for url in schema["sameAs"]:
+            self.assertEqual(page.count(f'href="{url}"'), 1)
+        facebook = {"icon": "facebook", "url": "https://www.facebook.com/profile.php?id=123456789"}
+        self.assertIn(f'href="{facebook["url"]}"', render_html(self.template, dict(site, contact_socials=[facebook])))
+        facebook["url"] += "&tracking=1"
+        with self.assertRaisesRegex(ValueError, "contact_socials"):
+            render_html(self.template, dict(site, contact_socials=[facebook]))
+        cleared = render_html(page, site)
+        self.assertNotIn('aria-label="Follow us"', cleared)
+        self.assertNotIn("sameAs", cleared)
+        for url in ("https://t.me/sample_bot", "https://t.me/+private", "https://t.me@evil.org/sample",
+                    "http://t.me/sample", "https://t.me/sample?secret=1", "https://t.me/sample/42"):
+            with self.assertRaisesRegex(ValueError, "contact_socials"):
+                render_html(self.template, dict(site, contact_socials=[{"icon": "telegram", "url": url}]))
+
     def test_clarity_is_optional_and_production_only(self):
         site = self.settings()["site"]
         marker = 'id="microsoft-clarity" data-id='
@@ -139,6 +163,8 @@ class PresentationTests(unittest.TestCase):
         output = build(self.path / "site", settings=settings, snapshot={})
         page = (output / "index.html").read_text()
         self.assertIn('id="brand-name" class="text-truncate">Human–AI Memorandum</span>', page)
+        self.assertIn('src="/intro.svg" width="514" height="484" alt=""', page)
+        self.assertEqual((output / "intro.svg").read_bytes(), (ROOT / "static/branding/human-ai/intro.svg").read_bytes())
         self.assertIn('name="twitter:card" content="summary_large_image"', page)
         self.assertEqual(page.count('content="https://memo.example/social.png"'), 2)
         self.assertEqual(page.count('content="Person &amp; robot"'), 2)
@@ -153,6 +179,8 @@ class PresentationTests(unittest.TestCase):
         for brand in ("human-ai", "document"):
             if brand == "document":
                 build(output, settings=self.settings(), snapshot={})
+                self.assertNotIn("/intro.svg", (output / "index.html").read_text())
+                self.assertFalse((output / "intro.svg").exists())
                 self.assertFalse((output / "sitemap.xml").exists())
                 self.assertNotIn("Sitemap:", (output / "robots.txt").read_text())
             self.assertEqual((output / "favicon.svg").read_bytes(), (ROOT / "static/branding" / brand / "favicon.svg").read_bytes())

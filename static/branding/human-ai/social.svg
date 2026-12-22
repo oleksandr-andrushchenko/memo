@@ -13,7 +13,7 @@
       <text x="62" y="426">live together?</text>
     </g>
     <path d="M67 475h530" stroke="#101318" stroke-width="2"/>
-    <text x="66" y="546" font-family="Source Sans 3,sans-serif" font-size="31">human-ai-memo.org</text>
+    <text x="66" y="546" font-family="Source Sans 3,sans-serif" font-size="31">humanaimemo.org</text>
   </g>
   <g transform="translate(646 75)">
     <circle cx="242" cy="240" r="234" fill="#ffca28"/>
