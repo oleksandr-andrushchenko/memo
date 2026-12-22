@@ -89,6 +89,9 @@ def normalize_site(site):
     measurement_id = site.get("google_analytics_id", "")
     if not isinstance(measurement_id, str) or (measurement_id and not re.fullmatch(r"G-[A-Z0-9]+", measurement_id)):
         raise ValueError("google_analytics_id must be blank or a GA4 measurement ID starting with G-")
+    clarity_id = site.get("clarity_project_id", "")
+    if not isinstance(clarity_id, str) or not re.fullmatch(r"[a-z0-9]*", clarity_id):
+        raise ValueError("clarity_project_id must be blank or a lowercase alphanumeric project ID")
     bands = site.get("proposal_color_bands", [])
     if not isinstance(bands, list) or any(
         not isinstance(band, dict) or "count" not in band or "color" not in band
@@ -204,6 +207,8 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
     site = normalize_site(site)
     if site.get("mode") == "prod" and site.get("google_analytics_id"):
         template = template.replace('id="google-analytics" hidden', f'id="google-analytics" data-id="{site["google_analytics_id"]}"')
+    if site.get("mode") == "prod" and site.get("clarity_project_id"):
+        template = template.replace('id="microsoft-clarity" hidden', f'id="microsoft-clarity" data-id="{site["clarity_project_id"]}"')
     vote_rule = (
         "Each account can support more than one principle"
         if site.get("allow_multiple_votes", True)

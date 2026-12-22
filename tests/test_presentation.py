@@ -26,6 +26,20 @@ class PresentationTests(unittest.TestCase):
     def settings(self, **values):
         return load_config({"MEMO_DB": str(self.path / "test.sqlite3"), **values}, site_file=self.path / "unused.json")
 
+    def test_clarity_is_optional_and_production_only(self):
+        site = self.settings()["site"]
+        marker = 'id="microsoft-clarity" data-id='
+        self.assertNotIn(marker, render_html(self.template, {**site, "mode": "prod"}))
+        site["clarity_project_id"] = "abc123"
+        for mode in ("local", "test", "dev"):
+            self.assertNotIn(marker, render_html(self.template, {**site, "mode": mode}))
+        page = render_html(self.template, {**site, "mode": "prod"})
+        self.assertIn(f'{marker}"abc123"', page)
+        self.assertNotIn('id="google-analytics" data-id=', page)
+        for invalid in (None, "abc/123", 'abc"><script>'):
+            with self.assertRaisesRegex(ValueError, "clarity_project_id"):
+                render_html(self.template, {**site, "clarity_project_id": invalid})
+
     def test_ga4_requires_a_configured_production_site(self):
         site = self.settings()["site"]
         marker = 'id="google-analytics" data-id='

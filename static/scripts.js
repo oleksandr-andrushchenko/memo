@@ -116,13 +116,10 @@ window.addEventListener("storage", (event) => {
 
 const measurementId = $("#google-analytics")?.dataset.id;
 if (measurementId) {
-  const choice = $("#google-analytics-choice");
-  const key = "memo-google-analytics";
   let started = false;
   function gtag() { window.dataLayer.push(arguments); }
 
   function applyConsent(allow) {
-    choice.checked = allow;
     window["ga-disable-" + measurementId] = !allow;
     if (started) {
       gtag("consent", "update", { analytics_storage: allow ? "granted" : "denied" });
@@ -147,6 +144,35 @@ if (measurementId) {
     document.head.append(tag);
   }
 
+  bindAnalyticsChoice("google-analytics", applyConsent);
+}
+
+const clarityId = $("#microsoft-clarity")?.dataset.id;
+if (clarityId) {
+  bindAnalyticsChoice("microsoft-clarity", (allow) => {
+    const consent = { analytics_Storage: allow ? "granted" : "denied", ad_Storage: "denied" };
+    if (window.clarity) {
+      window.clarity("consentv2", consent);
+      window.clarity(allow ? "start" : "stop");
+      return;
+    }
+    if (!allow) return;
+    window.clarity = function () { (window.clarity.q ||= []).push(arguments); };
+    window.clarity("consentv2", consent);
+    const tag = document.createElement("script");
+    tag.async = true;
+    tag.src = "https://www.clarity.ms/tag/" + encodeURIComponent(clarityId);
+    document.head.append(tag);
+  });
+}
+
+function bindAnalyticsChoice(id, onConsent) {
+  const choice = document.getElementById(id + "-choice");
+  const key = "memo-" + id;
+  function applyConsent(allow) {
+    choice.checked = allow;
+    onConsent(allow);
+  }
   let saved;
   try { saved = localStorage.getItem(key); } catch {}
   applyConsent(saved === "yes");

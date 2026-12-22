@@ -208,6 +208,7 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
 | `seo_title` | The page heading followed by the project name |
+| `clarity_project_id` | Disabled. Set the Microsoft Clarity project ID to offer a separate opt-in for masked session recordings in production |
 | `google_analytics_id` | Disabled. Set a GA4 web stream ID such as `G-123456ABCD` to offer Google Analytics in production |
 | `seo_description` | The memo's `purpose` |
 | `voting_instructions` | Vote for the principles you want in the memorandum |

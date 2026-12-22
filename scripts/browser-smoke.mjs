@@ -152,9 +152,12 @@ main()
       const analytics = document.querySelector('#google-analytics');
       analytics.dataset.id = 'G-123456ABCD';
       analytics.hidden = false;
+      const clarity = document.querySelector('#microsoft-clarity');
+      clarity.dataset.id = 'abc123';
+      clarity.hidden = false;
       const append = document.head.append.bind(document.head);
       document.head.append = node => {
-        if (node.src?.startsWith('https://www.googletagmanager.com/')) window.__tags.push(node.src);
+        if (node.src?.startsWith('https://www.googletagmanager.com/') || node.src?.startsWith('https://www.clarity.ms/')) window.__tags.push(node.src);
         else append(node);
       };
     });
@@ -227,6 +230,14 @@ main()
   await cdp.evaluate(page, toggleGoogle);
   assert.equal(await cdp.evaluate(page, "window.__tags.length"), 1);
   await cdp.evaluate(page, toggleGoogle);
+  const toggleClarity = "document.querySelector('#microsoft-clarity-choice').click()";
+  await cdp.evaluate(page, toggleClarity);
+  assert.equal(await cdp.evaluate(page, "window.__tags[1]"), "https://www.clarity.ms/tag/abc123");
+  assert.deepEqual(await cdp.evaluate(page, "window.clarity.q[0][1]"), { analytics_Storage: "granted", ad_Storage: "denied" });
+  await cdp.evaluate(page, toggleClarity);
+  assert.equal(await cdp.evaluate(page, "window.clarity.q[1][1].analytics_Storage"), "denied");
+  assert.equal(await cdp.evaluate(page, "window.clarity.q[2][0]"), "stop");
+  assert.equal(await cdp.evaluate(page, "window.__tags.length"), 2);
   const initialVotes = await cdp.evaluate(page, "Number(document.querySelector('#stat-votes').textContent)");
   assert.ok(initialVotes > 0, "initial HTML must contain vote statistics");
   await cdp.evaluate(page, "window.__releaseResults()");

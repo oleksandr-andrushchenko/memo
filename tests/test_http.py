@@ -175,7 +175,8 @@ class HTTPTests(unittest.TestCase):
         cloudfront = (root / "cf.yml").read_text()
         production, other = re.findall(r'"(default-src[^"\n]+)"', cloudfront)
         self.assertEqual(other, policy)
-        self.assertIn("script-src 'self' https://www.googletagmanager.com;", production)
+        self.assertIn("script-src 'self' https://www.googletagmanager.com https://www.clarity.ms https://scripts.clarity.ms;", production)
+        self.assertIn("https://*.clarity.ms https://c.bing.com; object-src", production)
         self.assertIn("connect-src 'self' https://*.google-analytics.com", production)
 
     def test_initial_html_allows_late_web_fonts_to_replace_fallbacks(self):
