@@ -331,7 +331,7 @@ def create(name, root, *, resume=False, prepare_only=False):
             branch = f'feature/{name}'
             base = git(source, 'rev-parse', 'HEAD')
             if git(source, 'status', '--porcelain'):
-                print('Main checkout has uncommitted changes; they will stay there. Using committed HEAD.', flush=True)
+                print('Main checkout has uncommitted changes; they will stay there. Using committed HEAD', flush=True)
             if not git(source, 'ls-tree', '--name-only', 'HEAD', '--', 'Makefile').strip():
                 raise SetupError('Committed HEAD has no application Makefile; commit the application before creating a worktree')
             with allocate_ports(source, roots) as ports:
@@ -346,12 +346,12 @@ def create(name, root, *, resume=False, prepare_only=False):
                 assets = copy_configuration(source, target, project, ports)
                 state['status'] = 'configured'
                 save_state(target, state)
-                print(f'Created {target} on {branch}; copied {assets} local assets.', flush=True)
+                print(f'Created {target} on {branch}; copied {assets} local assets', flush=True)
     if not prepare_only:
         initialize(target, state, compose)
     print(f"\n{'Configured' if prepare_only else 'Ready'}: {target}")
     print(f"Web: http://localhost:{state['ports']['.env']['WEB_LAMBDA_PORT']}")
-    print('Use a separate browser profile: localhost cookies are shared across ports.')
+    print('Use a separate browser profile: localhost cookies are shared across ports')
     print(f'\ncd {shlex.quote(str(target))}\ncodex')
     return target
 
@@ -366,7 +366,7 @@ def main(argv=None):
         create(args.name, Path.cwd(), resume=args.resume, prepare_only=args.prepare_only)
     except (SetupError, OSError, ValueError, KeyboardInterrupt) as error:
         print(f'Worktree setup stopped: {error}', file=sys.stderr)
-        print('Any created worktree is retained. Retry the same command with --resume; no source work was removed.',
+        print('Any created worktree is retained. Retry the same command with --resume; no source work was removed',
               file=sys.stderr)
         return 1
     return 0

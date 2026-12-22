@@ -36,14 +36,14 @@ def main():
             client.get_waiter("table_not_exists").wait(TableName=table, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
         except client.exceptions.ResourceNotFoundException:
             pass
-        print(f"Dropped local table {table}.")
+        print(f"Dropped local table {table}")
     if args.action in ("create", "recreate"):
         try:
             client.create_table(TableName=table, **get_dynamodb_schema())
             client.get_waiter("table_exists").wait(TableName=table, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
         except client.exceptions.ResourceInUseException:
             pass
-        print(f"Local table {table} is ready.")
+        print(f"Local table {table} is ready")
     if args.action in ("seed", "recreate"):
         seed(create_store(config))
     if args.action == "fetch":

@@ -22,6 +22,12 @@ def build(output=None):
             metadata = zipfile.ZipInfo(destination, date_time=(2026, 1, 1, 0, 0, 0))
             metadata.compress_type = zipfile.ZIP_DEFLATED
             package.writestr(metadata, source.read_bytes())
+    with zipfile.ZipFile(archive) as package:
+        for source, destination in files:
+            if package.read(destination) != source.read_bytes():
+                raise ValueError(f"Build verification failed for {destination}")
+        if local.is_file() != ("shared/data.json" in package.namelist()):
+            raise ValueError("Site settings changed during packaging")
     version = hashlib.sha256(archive.read_bytes()).hexdigest()[:16]
     versioned = output / f"api-function-{version}.zip"
     archive.replace(versioned)

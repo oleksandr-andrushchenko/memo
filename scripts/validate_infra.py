@@ -4,15 +4,33 @@ from utils import ROOT, get_dynamodb_schema, load_template
 
 
 def validate():
+    templates = {}
     for filename in ("cf.yml", "cf-code.yml", "cf-cert.yml"):
         template = load_template(ROOT / filename)
         if template.get("AWSTemplateFormatVersion") != "2010-09-09" or not template.get("Resources"):
             raise ValueError(f"Invalid template: {filename}")
+        templates[filename] = template
         print(f"Parsed {filename}")
+    template = templates["cf.yml"]
+    required = {"Project", "Owner", "Stage", "Env", "DomainName", "HostedZoneId", "CertificateArn",
+                "CodeBucketName", "ApiFuncS3Key", "ParameterPrefix", "GoogleCredentialsSecretArn",
+                "SESSourceArn", "SESFromEmail"}
+    if not required.issubset(template["Parameters"]):
+        raise ValueError("Application template does not accept the deployment parameters")
+    for filename, outputs in (
+        ("cf.yml", {"SiteURL", "SiteBucketName", "DistributionId", "DynamoDBTableName", "CognitoUserPoolId", "CognitoClientId"}),
+        ("cf-cert.yml", {"CertificateArn"}),
+        ("cf-code.yml", {"CodeBucketName"}),
+    ):
+        if not outputs.issubset(templates[filename].get("Outputs", {})):
+            raise ValueError(f"Missing deployment outputs in {filename}")
+    variables = template["Resources"]["ApiFunction"]["Properties"]["Environment"]["Variables"]
+    if variables.get("PROD_CONFIG_PREFIX") != "ParameterPrefix" or variables.get("AUTH_PROVIDER") != "cognito":
+        raise ValueError("Lambda configuration must use the stack parameter prefix and Cognito")
     schema = get_dynamodb_schema()
     if schema["KeySchema"] != [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}]:
         raise ValueError("DynamoDB adapter requires pk/sk keys")
-    print("Local DynamoDB schema matches cf.yml. This does not validate AWS provisioning or IAM.")
+    print("Local DynamoDB schema matches cf.yml. This does not validate AWS provisioning or IAM")
 
 
 if __name__ == "__main__":

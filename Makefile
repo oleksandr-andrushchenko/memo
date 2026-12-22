@@ -21,7 +21,7 @@ DB ?= .local/memo.sqlite3
 export MEMO_DB := $(DB)
 
 # Hold one shared lock for the full deployment, including recursive Make calls.
-_PRODUCTION_LOCK_GOALS := $(filter deploy deployment deploy-% get-% drop-cdn-cache,$(MAKECMDGOALS))
+_PRODUCTION_LOCK_GOALS := $(filter deploy deployment deploy-% get-% drop-cdn-cache generate-code-files generate-%-lambda-code-files generate-site-files check-production-config check-aws preflight,$(MAKECMDGOALS))
 ifneq ($(_PRODUCTION_LOCK_GOALS),)
 ifneq ($(PRODUCTION_LOCK_HELD),1)
 _PRODUCTION_LOCK_REQUIRED := 1
@@ -131,6 +131,15 @@ clean: ## Remove generated builds only; preserve local databases and settings
 validate-infra: ## Validate CloudFormation syntax and local schema (requires scripts dependencies)
 	$(PYTHON) scripts/validate_infra.py
 
+.PHONY: check-production-config check-aws preflight
+check-production-config: validate-infra ## Check migration input or read SSM settings after migration
+	$(AWS) check-config
+
+check-aws: ## Verify the AWS account and the public Route 53 zone
+	$(AWS) check-aws $(if $(EXPECTED_ACCOUNT),--expected-account "$(EXPECTED_ACCOUNT)")
+
+preflight: check-production-config generate-code-files check-aws ## Check configuration, package, AWS identity and DNS without deploying
+
 aws-login: ## Obtain AWS authentication using .env.prod's AWS_PROJECT profile
 	$(AWS) login
 
@@ -163,7 +172,7 @@ deploy-site-files: ## Capture public production results, build static HTML, and 
 	$(AWS) upload-site
 
 drop-cdn-cache: ## Invalidate exact files: CDN_PATHS="/ /index.html /styles.css"
-	@test -n "$(strip $(CDN_PATHS))" || { echo "Set CDN_PATHS to exact changed-file paths; wildcards are not allowed."; exit 1; }
+	@test -n "$(strip $(CDN_PATHS))" || { echo "Set CDN_PATHS to exact changed-file paths; wildcards are not allowed"; exit 1; }
 	$(AWS) invalidate --paths $(foreach path,$(CDN_PATHS),'$(path)')
 
 .PHONY: deployment create-worktree

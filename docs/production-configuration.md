@@ -2,15 +2,15 @@
 
 Memo follows the deployment practices ported from SysDesPro. Production jobs and deployments
 require a bootstrap pointing to AWS Systems Manager Parameter Store. Start from `.env.prod.example`, keep real
-configuration untracked, and use `make deployment` (alias of `make deploy`).
+configuration untracked, and use `make deployment` (alias of `make deploy`)
 
 ## Shared deployment lock
 
-Deployment and stack-inspection Make targets acquire `.production-deploy.lock`
+Deployment, standalone build, preflight and stack-inspection Make targets acquire `.production-deploy.lock`
 beside the resolved `.env.prod`. Worktrees link to the main file, so one lock
 covers a complete recursive deployment. Generated API ZIP versions are written
 atomically to the resolved file without replacing worktree symlinks. Cleanup
-removes build artifacts only; it preserves configuration, locks, emails and data.
+removes build artifacts only; it preserves configuration, locks, emails and data
 
 Targeted cache invalidation uses familiar commands:
 
@@ -21,21 +21,39 @@ make drop-cdn-cache CDN_PATHS='/ /index.html /scripts.js /forms.mjs'
 No paths are assumed: empty lists, wildcards, and directory paths are rejected.
 List each changed asset explicitly. Deployment and upload commands do not
 automatically invalidate caches. HTTP API
-access logs have 14-day retention and omit request bodies, tokens and queries.
+access logs have 14-day retention and omit request bodies, tokens and queries
 
 Application CloudFormation deployments use the existing code bucket for template
 uploads, supporting templates beyond the inline size limit. The tooling does not
-create another template bucket.
+create another template bucket
+
+## Release checks
+
+Use `make check`, `make tests` and `make test-browser` for application changes.
+Install the Python tooling from `scripts/requirements.txt` for template checks
+
+1. Run `make check-production-config` to validate the template inputs, outputs,
+   Lambda wiring and settings. It reads the ignored migration input locally
+   before migration and resolves the configured SSM parameters afterwards
+2. Run `make aws-login` when the selected CLI profile needs a new session
+3. Run `make check-aws EXPECTED_ACCOUNT=123456789012` with the intended account
+   number. The check calls STS and Route 53 and rejects a mismatched account,
+   a private zone or a domain outside the zone. Without `EXPECTED_ACCOUNT` it
+   reports the account for review. It does not test DNS delegation or write permissions
+4. `make preflight` combines the two checks with a fresh local ZIP build.
+   It also accepts `EXPECTED_ACCOUNT`. It does not deploy or migrate settings.
+   The build compares archived bytes with the source, including the optional
+   `shared/data.json`. Keep that file free of credentials
 
 ## AWS Parameter Store
 
 Prepare the ignored `.env.prod` from `.env.prod.example` or use the existing
 local migration input. First-time setup does not require a CloudFormation stack.
-Review names and types without writing anything or contacting AWS.
+Review names and types without writing anything or contacting AWS
 
 ```sh
 python3 scripts/production_config.py --env-file .env.prod migrate \
-  --parameter-prefix /memo/prod/ --fill-missing
+  --parameter-prefix /memo/prod/
 ```
 
 Append `--apply` for an authorized migration. Supply `--profile NAME` if the AWS
@@ -45,23 +63,62 @@ record stops migration. Matching records can be reused after interruption.
 Each nonempty setting gets its own standard parameter, up to 4096 bytes.
 Credentials, notification destinations and the IP block list use SecureString.
 The Google provider JSON remains in Secrets Manager for Cognito. Only its ARN
-is a String parameter.
+is a String parameter
 
 `--fill-missing` creates `REPLACE_ME` for each unfilled key classified in
 `scripts/production_config.py`. Omit the flag to skip empty optional records
 and require complete mandatory settings during migration. Replace placeholder
 values in Parameter Store before use. Deployment requires real `AWS_OWNER`,
-`APP_STAGE`, `DOMAIN_NAME` and `HOSTED_ZONE_ID`. Optional placeholders are
+`APP_STAGE`, `DOMAIN_NAME` and `HOSTED_ZONE_ID`. Set `APP_ENV=prod` for
+`APP_STAGE=prod`. Local and relative path components are rejected. Configure both
+SES fields together. Review and preserve legacy values privately before removing
+unused migration inputs. The migration rejects unclassified names. Optional placeholders are
 ignored. Configure both Telegram credentials together. The resulting bootstrap
 keeps AWS identity, region, stack, `PROD_CONFIG_PREFIX`, `PROD_SECRET_STORE=ssm`
-and the generated Lambda package version. Migration does not deploy anything.
+and the generated Lambda package version. Migration does not deploy anything
 
 Migration needs scoped `ssm:GetParameters`, `ssm:GetParameter` and
 `ssm:PutParameter` plus appropriate key access. Deployment and maintenance
 read parameters under the shared lock. Only maintenance needs the application
 stack outputs. The Lambda role has read access to the four runtime parameters
 for Telegram and IP blocking. They load on cold start. Warm environments keep
-their settings until recycled. The browser receives none of these values.
+their settings until recycled. The browser receives none of these values
+
+## Release and recovery
+
+For a first installation, apply the reviewed SSM migration with explicit
+authorization, repeat preflight, then run the following targets in order with
+deployment authorization. Verify each stack before proceeding
+
+```sh
+make deploy-cert-infra
+make deploy-code-infra
+make deploy-code-files
+make deploy-infra
+make deploy-site-files
+```
+
+The last target reads the deployed public API and generates a fresh temporary
+site. It uploads assets before the HTML. An unavailable snapshot stops upload.
+Check HTTPS, the health endpoint, anonymous results, configured copy, sign-in,
+voting, withdrawal and chat. Keep the previous revision and its settings available
+until checks pass. For subsequent releases `make deployment` runs the full sequence
+under one lock. Use `make deploy-api-lambda` for API changes and
+`make deploy-site-files` for frontend changes. Packaged site settings require
+both in that order. For a site already serving CDN-hosted dependencies, publish the self-hosted
+frontend before tightening the CloudFront policy and let old HTML expire.
+Invalidate only explicitly authorized changed paths
+
+Before a release, record the running stack version, source revision and matching
+private site settings. If CloudFormation fails, inspect `make get-infra` and
+wait for rollback to finish. A successful code upload alone advances the local
+package marker, so it cannot establish which version is serving traffic.
+For an authorized rollback, use the last known good source and matching site
+settings in a clean worktree. Check template and data compatibility, rebuild
+with the normal targets, deploy the affected services and verify again. Never
+replace retained tables or identity pools to roll back application code.
+If any old writers ran, verify and rebuild aggregate statistics after all
+writers are upgraded again
 
 ## Isolated worktrees
 
@@ -80,7 +137,7 @@ local/test ports, writes private `.env` and `.env.test.local`, copies local site
 configuration, and links the main `.env.prod`. Test commands prefer
 `.env.test.local`, then `.env.test`, then `.env.test.example`. Worktree services force local auth and dummy AWS credentials.
 Uncommitted application changes stay in the original checkout. Use separate
-browser profiles because localhost cookies are shared across ports.
+browser profiles because localhost cookies are shared across ports
 
 ## Production maintenance scripts
 
@@ -100,4 +157,4 @@ docker compose -f docker-compose.scripts.production.yml run --rm --build \
 
 From worktrees, set `PROD_CONFIG_DIR` to the main production-file directory
 (recorded in the worktree `.env`). The service mounts that directory, rather than
-the file, so atomic bootstrap updates and the common lock remain visible.
+the file, so atomic bootstrap updates and the common lock remain visible

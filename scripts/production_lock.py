@@ -60,7 +60,7 @@ def main(argv=None):
     try:
         return run_locked(args.env_file, command)
     except (OSError, ValueError, KeyError):
-        print('Production tooling could not start; check bootstrap configuration, AWS login and store permissions.', file=sys.stderr)
+        print('Production tooling could not start; check bootstrap configuration, AWS login and store permissions', file=sys.stderr)
         return 1
 
 

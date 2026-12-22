@@ -12,13 +12,9 @@ import sys
 # Provider-managed Google JSON stays with Cognito. Scalar credentials use SSM.
 SECRET_KEYS = frozenset({
     'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'IP_BLACKLIST',
-    'APP_SECRET', 'AUTH_JWT_SECRET', 'NOTIFICATION_EMAIL', 'NOTIFICATION_PHONE',
-    'TINYMCE_API_KEY', 'GOOGLE_OAUTH_CLIENT_SECRET',
 })
 CONFIG_KEYS = frozenset({
-    'TELEGRAM_LOG_LEVEL', 'WEB_BASE_URL', 'APP_DEBUG', 'CLOUDFRONT_CERTIFICATE_ARN',
-    'GOOGLE_ANALYTICS_ID', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_SEARCH_CONSOLE_SITE_URL',
-    'API_CERTIFICATE_ARN', 'CSS_CACHE_COUNTER', 'JS_CACHE_COUNTER', 'WEB_LAMBDA_CODE_TIMESTAMP',
+    'TELEGRAM_LOG_LEVEL',
     'AWS_OWNER', 'APP_STAGE', 'APP_ENV', 'DOMAIN_NAME', 'HOSTED_ZONE_ID',
     'GOOGLE_CREDENTIALS_SECRET_ARN', 'SES_SOURCE_ARN', 'SES_FROM_EMAIL',
 })
@@ -123,6 +119,8 @@ def bootstrap_values(path):
 
 
 def validate_prefix(prefix):
+    if any(part.lower() in ('local', '.', '..') for part in prefix.split('/')):
+        raise ConfigurationError('Use a production parameter path without local or relative components')
     if not re.fullmatch(r'/(?:[A-Za-z0-9_.-]+/)+', prefix):
         raise ConfigurationError('Use an absolute parameter prefix ending in /')
 
@@ -162,10 +160,16 @@ def cloud_values(bootstrap, reader=aws_json):
 
 def validate_settings(config, credentials):
     for key in ('AWS_OWNER', 'APP_STAGE', 'DOMAIN_NAME', 'HOSTED_ZONE_ID'):
-        if not config.get(key):
+        if not config.get(key) or config[key] == PLACEHOLDER:
             raise ConfigurationError(f'Missing production setting: {key}')
     if config['APP_STAGE'] not in ('dev', 'test', 'prod'):
         raise ConfigurationError('APP_STAGE must be dev, test, or prod')
+    if config.get('APP_ENV', 'dev') not in ('dev', 'prod'):
+        raise ConfigurationError('Invalid APP_ENV')
+    if config['APP_STAGE'] == 'prod' and config.get('APP_ENV') != 'prod':
+        raise ConfigurationError('Set APP_ENV=prod for production')
+    if bool(config.get('SES_SOURCE_ARN')) != bool(config.get('SES_FROM_EMAIL')):
+        raise ConfigurationError('Configure both SES settings or neither')
     if bool(credentials.get('TELEGRAM_BOT_TOKEN')) != bool(credentials.get('TELEGRAM_CHAT_ID')):
         raise ConfigurationError('Configure both Telegram credentials or neither')
 
@@ -190,8 +194,9 @@ def script_environment(bootstrap, inherited, reader=aws_json):
         raise ConfigurationError('Missing production persistence or identity outputs')
     environment.update(STORAGE_BACKEND='dynamodb', AUTH_PROVIDER='cognito',
                        DYNAMODB_TABLE=outputs['DynamoDBTableName'],
+                       SECURITY_TABLE=outputs.get('SecurityTableName', ''), AUDIT_TABLE=outputs.get('AuditTableName', ''),
                        COGNITO_USER_POOL_ID=outputs['CognitoUserPoolId'], COGNITO_CLIENT_ID=outputs['CognitoClientId'])
-    for key in ('DYNAMODB_ENDPOINT', 'MEMO_DB', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'):
+    for key in ('DYNAMODB_ENDPOINT', 'MEMO_DB', 'EDGE_SECRET', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'):
         environment.pop(key, None)
     return environment
 
@@ -349,7 +354,7 @@ def main(argv=None):
         os.execvpe(command[0], command, environment)
     except (ConfigurationError, OSError, KeyError):
         # No raw provider exception/request, CLI output, or credential values.
-        print('Production configuration failed. Check bootstrap settings, store schema, AWS login and permissions.',
+        print('Production configuration failed. Check bootstrap settings, store schema, AWS login and permissions',
               file=sys.stderr)
         return 1
 
