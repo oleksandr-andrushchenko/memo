@@ -53,16 +53,17 @@ in the HTML, so reading the initial results does not require JavaScript or an AP
 request from the browser. The client reuses these cards, then starts live updates.
 Newest and All items load only when selected; scrolling loads more results
 
+In production, CloudFront sends `/` and `/index.html` to the API Lambda as
+`/api/home`. Each request renders the current top ten from DynamoDB into uncached
+HTML. New proposals and votes appear on the next page load without a deployment.
+The HTML is anonymous. The first live request resolves the session and records
+the visit with `visit=1`. Locally the server handles both during page rendering
+
 `make generate-site-files` captures the configured local store. Production
-`make deploy-site-files` instead captures the deployed public API, builds anonymous
-HTML from that snapshot, and uploads it to S3. It stops if the snapshot cannot be
-read, rather than publishing local data or an empty fallback. The static snapshot
-reflects the latest site deployment; live polling refreshes it after the page opens.
-Account-specific votes, sessions, and private data are never embedded in shared HTML.
-Locally, the backend records the visitor and resolves any existing sign-in while
-rendering the page. The response uses `Cache-Control: no-store`. The shared S3 page
-records the visit on its first live-results request with `visit=1`. Both paths
-avoid a separate browser session request during startup.
+`make deploy-site-files` still builds a static copy from the deployed public API
+for S3. CloudFront uses S3 for scripts, styles, fonts, images and crawl files.
+Changes to `web-lambda/index.html` require rebuilding and deploying the API Lambda
+
 CSS, JS, HTML, and shared Python source
 are mounted locally; refresh the browser for browser changes and use `make restart`
 after Python changes. Dependency changes require `make rebuild`
@@ -421,14 +422,14 @@ cf-code.yml   Retained, private, versioned Lambda code bucket
 cf.yml        Private S3, CloudFront, HTTP API, Python Lambda, DynamoDB, IAM, DNS
 ```
 
-The static frontend and `/api/*` share one CloudFront domain. API traffic is not
-cached. S3 stays private behind Origin Access Control. No web Lambda is required.
+The homepage, static assets and `/api/*` share one CloudFront domain.
+CloudFront bypasses caching for homepage and API requests. S3 stays private behind Origin Access Control. No web Lambda is required.
 Docker Compose and Lambda use the same single-table DynamoDB implementation.
 Profiles, proposals, votes, chat messages, and application authentication records
 share the table's `pk` and `sk` keys. Website URLs live on profile items.
 Vote records and per-item and per-account counters change in one transaction.
-The Lambda runtime supplies boto3. The ZIP includes application code and site
-configuration
+The Lambda runtime supplies boto3. The ZIP includes application code, the homepage
+template and site configuration
 
 For a new installation, copy `.env.prod.example` to `.env.prod` and fill `AWS_STACK`, `AWS_PROJECT` (CLI profile),
 `AWS_REGION`, `AWS_OWNER`, `APP_STAGE`, `APP_ENV`, `DOMAIN_NAME`, and

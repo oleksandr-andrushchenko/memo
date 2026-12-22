@@ -57,7 +57,11 @@ class LambdaRequest(Handler):
         return audit.client_details(self.headers, address, edge=self.trusted_edge)
 
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
-        self.result = {"statusCode": status, "headers": {"Content-Type": content_type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"}, "body": json.dumps(body), "isBase64Encoded": False}
+        if content_type.startswith("text/html"):
+            payload = "" if self.command == "HEAD" else body.decode("utf-8")
+        else:
+            payload = json.dumps(body)
+        self.result = {"statusCode": status, "headers": {"Content-Type": content_type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"}, "body": payload, "isBase64Encoded": False}
         self.result["cookies"] = list(cookies or [])
         if cookie is not None:
             self.result["cookies"].append(self.cookie("memo_session", cookie, SESSION_SECONDS if cookie else 0))

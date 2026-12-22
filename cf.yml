@@ -312,6 +312,9 @@ Resources:
       FunctionCode: |
         function handler(event) {
           event.request.headers['x-memo-viewer-ip'] = {value: event.viewer.ip};
+          if (event.request.uri === '/' || event.request.uri === '/index.html') {
+            event.request.uri = '/api/home';
+          }
           return event.request;
         }
   DisabledCachePolicy:
@@ -366,7 +369,6 @@ Resources:
         IPV6Enabled: true
         HttpVersion: http2and3
         Aliases: [!Ref DomainName]
-        DefaultRootObject: index.html
         ViewerCertificate:
           AcmCertificateArn: !Ref CertificateArn
           SslSupportMethod: sni-only
@@ -391,6 +393,28 @@ Resources:
           CachePolicyId: !Ref SiteCachePolicy
           ResponseHeadersPolicyId: !Ref SecurityHeaders
         CacheBehaviors:
+          - PathPattern: '/'
+            TargetOriginId: api
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: !Ref DisabledCachePolicy
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt ViewerAddress.FunctionARN
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
+          - PathPattern: '/index.html'
+            TargetOriginId: api
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            Compress: true
+            CachePolicyId: !Ref DisabledCachePolicy
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt ViewerAddress.FunctionARN
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
           - PathPattern: /api/*
             TargetOriginId: api
             ViewerProtocolPolicy: https-only

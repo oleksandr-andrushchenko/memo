@@ -161,7 +161,9 @@ class Handler(BaseHTTPRequestHandler):
             expected_origin = getattr(self.server, "allowed_origin", "") or f"http://{host}"
             if origin and origin != expected_origin:
                 raise Problem("Cross-origin writes are not allowed", 403)
-        asset = ASSETS.get(path)
+        # CloudFront requests anonymous HTML. The first live poll handles the visit and session.
+        public_home = path == "/api/home"
+        asset = ASSETS.get("/" if public_home else path)
         if self.command in ("GET", "HEAD") and not asset and not path.startswith("/api/"):
             generated = generated_assets(self.server.config).get(path)
             if generated:
@@ -171,9 +173,10 @@ class Handler(BaseHTTPRequestHandler):
             filename, content_type = asset
             body = (ROOT / filename).read_bytes()
             cookies = []
-            if path == "/":
-                actor = self.actor() if self.command == "GET" else None
-                if self.command == "GET":
+            if path == "/" or public_home:
+                actor = None
+                if self.command == "GET" and not public_home:
+                    actor = self.actor()
                     cookies.append(self.record_visit())
                 snapshot = self.server.store.snapshot(actor_id=actor["id"] if actor else None, ranking="all", view="top", limit=10)
                 snapshot["auth"] = {"google_enabled": self.server.auth.mode == "cognito" and self.server.auth.settings.get("google_enabled", False), "local_email": self.server.auth.mode == "local", "development_login": self.server.auth.development_login_enabled}

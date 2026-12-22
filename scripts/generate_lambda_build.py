@@ -11,6 +11,7 @@ def build(output=None):
     output = Path(output) if output else ROOT / ".code-build"
     output.mkdir(parents=True, exist_ok=True)
     files = [(ROOT / "api-lambda/handler.py", "handler.py"), (ROOT / "shared/app_config.py", "shared/app_config.py"), (ROOT / "shared/data.default.json", "shared/data.default.json")]
+    files.append((ROOT / "web-lambda/index.html", "web-lambda/index.html"))
     # Generic defaults are always present; ignored deployment-specific site copy is optional.
     local = ROOT / "shared/data.json"
     if local.is_file():

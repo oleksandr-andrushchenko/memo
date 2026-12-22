@@ -28,6 +28,7 @@ class ToolingTests(unittest.TestCase):
         self.assertEqual(build_lambda(self.root / "code").read_bytes(), first)
         with zipfile.ZipFile(package) as archive:
             self.assertIn("handler.py", archive.namelist())
+            self.assertIn(b'id="initial-state"', archive.read("web-lambda/index.html"))
             local = Path(__file__).resolve().parents[1] / "shared/data.json"
             self.assertEqual("shared/data.json" in archive.namelist(), local.is_file())
             if local.is_file():

@@ -90,6 +90,35 @@ class LambdaTests(unittest.TestCase):
         self.assertEqual(state["actor"]["id"], session["user"]["id"])
         self.assertEqual(response["headers"]["Cache-Control"], "no-store")
 
+    def test_public_home_renders_current_results_before_javascript(self):
+        login, _ = self.login()
+        event = {
+            "rawPath": "/api/home", "headers": {"host": "api.execute-api.example"},
+            "requestContext": {"http": {"method": "GET"}},
+            "cookies": [login["cookies"][0].split(";")[0]],
+        }
+        first = handle_event(event, self.store, self.settings)
+        self.assertNotIn("<article", first["body"])
+        actor = self.store.create_actor("human")[0]
+        item = self.store.create_item(actor["id"], "Human dignity & AI", "Protect human dignity")
+        response = handle_event(event, self.store, self.settings)
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(response["headers"]["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(response["headers"]["Cache-Control"], "no-store")
+        self.assertEqual(response["cookies"], [])
+        page = response["body"]
+        self.assertTrue(page.startswith("<!doctype html>"))
+        markup, state = page.split('id="initial-state">')
+        self.assertIn(f'id="item-{item}"', markup)
+        self.assertIn("Human dignity &amp; AI", markup)
+        self.assertIn("Protect human dignity", markup)
+        snapshot = json.loads(state.split("</script>")[0])
+        self.assertIsNone(snapshot["actor"])
+        self.assertFalse(snapshot["visit_recorded"])
+        self.assertEqual(snapshot["items"][0]["id"], item)
+        event["requestContext"]["http"]["method"] = "HEAD"
+        self.assertEqual(handle_event(event, self.store, self.settings)["body"], "")
+
     def test_configured_origin_and_api_only_routes(self):
         response, _ = self.request("POST", "/api/session", {}, headers={"origin": "https://untrusted.example"})
         self.assertEqual(response["statusCode"], 403)

@@ -305,6 +305,18 @@ class ProductionToolingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "deployment parameters"):
                 validate()
 
+    def test_homepage_paths_use_uncached_api_rendering(self):
+        resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
+        distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
+        self.assertNotIn("DefaultRootObject", distribution)
+        self.assertEqual(distribution["DefaultCacheBehavior"]["TargetOriginId"], "site")
+        paths = {entry["PathPattern"]: entry for entry in distribution["CacheBehaviors"]}
+        for path in ("/", "/index.html"):
+            self.assertEqual(paths[path]["TargetOriginId"], "api")
+            self.assertEqual(paths[path]["CachePolicyId"], "DisabledCachePolicy")
+            self.assertEqual(paths[path]["FunctionAssociations"], paths["/api/*"]["FunctionAssociations"])
+        self.assertIn("event.request.uri = '/api/home'", resources["ViewerAddress"]["Properties"]["FunctionCode"])
+
     def test_https_and_access_log_policy_match_the_ported_practices(self):
         root = Path(__file__).resolve().parents[1]
         resources = load_template(root / "cf.yml")["Resources"]
