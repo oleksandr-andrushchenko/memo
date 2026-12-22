@@ -127,7 +127,7 @@ from memo.server import main
 
 config["site"]["github_url"] = "https://github.com/example/memo"
 config["site"]["author_url"] = "https://example.com/about"
-config["site"]["proposal_color_bands"] = [{"count": 10, "color": "primary"}, {"count": 10, "color": "warning"}]
+config["site"]["proposal_color_bands"] = [{"count": 5, "color": color} for color in ("gold", "silver", "bronze")]
 main()
 `;
   server = spawn(python, ["-c", serverScript, "--port", "0", "--db", db], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
@@ -190,7 +190,8 @@ main()
   `);
   await cdp.until(page, "Boolean(window.__intro)", "introduction before live data");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length"), 10, "first-page cards must exist before the results API responds");
-  assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card.bg-primary-subtle').length"), 10, "the first color band is visible before live data");
+  assert.deepEqual(await cdp.evaluate(page, "[...document.querySelectorAll('#items .item-card')].map(card => getComputedStyle(card).backgroundColor)"),
+    [...Array(5).fill("rgb(255, 240, 184)"), ...Array(5).fill("rgb(227, 232, 238)")], "initial gold and silver bands");
   assert.equal(await cdp.evaluate(page, `(() => {
     const [leading, next] = document.querySelectorAll('#items .item-rank');
     const leadingStyle = getComputedStyle(leading);
@@ -274,10 +275,11 @@ main()
   await cdp.evaluate(page, "document.querySelector('#load-sentinel').scrollIntoView({block: 'center'})");
   await cdp.until(page, "document.querySelectorAll('#items .item-card').length >= 20", "automatic proposal loading on scroll");
   await cdp.evaluate(page, "document.querySelector('#load-more').click()");
-  await cdp.until(page, "document.querySelectorAll('#items .item-card').length > 20", "proposals beyond both color bands");
+  await cdp.until(page, "document.querySelectorAll('#items .item-card').length > 20", "proposals beyond all medal bands");
   assert.equal(await cdp.evaluate(page, "window.__usedCursor"), true, "scroll uses ranked continuation");
   const colorBandsMatch = `[...document.querySelectorAll('#items .item-card')].every((card, index) => {
-    const expected = index < 10 ? 'bg-primary-subtle' : index < 20 ? 'bg-warning-subtle' : undefined;
+    const expected = ['bg-gold-subtle', 'bg-silver-subtle', 'bg-bronze-subtle'][Math.floor(index / 5)];
+    if (expected === 'bg-bronze-subtle' && getComputedStyle(card).backgroundColor !== 'rgb(244, 215, 188)') return false;
     return [...card.classList].find(name => name.startsWith('bg-')) === expected;
   })`;
   assert.equal(await cdp.evaluate(page, colorBandsMatch), true, "live proposals use the configured colors by position");

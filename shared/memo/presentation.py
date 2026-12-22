@@ -7,7 +7,7 @@ from datetime import date
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 PAGE_SIZE = 10
-BOOTSTRAP_COLORS = ("primary", "secondary", "success", "danger", "warning", "info", "light", "dark")
+PROPOSAL_COLORS = ("gold", "silver", "bronze", "primary", "secondary", "success", "danger", "warning", "info", "light", "dark")
 
 
 def public_initial_state(snapshot, site):
@@ -93,10 +93,10 @@ def normalize_site(site):
     if not isinstance(bands, list) or any(
         not isinstance(band, dict) or "count" not in band or "color" not in band
         or type(band["count"]) is not int or band["count"] < 1
-        or band["color"] not in BOOTSTRAP_COLORS
+        or band["color"] not in PROPOSAL_COLORS
         for band in bands
     ):
-        raise ValueError("proposal_color_bands must contain positive counts and Bootstrap color names")
+        raise ValueError("proposal_color_bands must contain positive counts and supported color names")
     if bands:
         site["proposal_color_bands"] = [{"count": band["count"], "color": band["color"]} for band in bands]
     for key in ("title", "question", "purpose", "tagline", "about_intro", "voting_instructions",

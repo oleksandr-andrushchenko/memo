@@ -48,6 +48,9 @@ h1 { margin: 12px 0 8px; font-size: clamp(26px, 3.8vw, 36px); line-height: 1.2; 
 }
 .tab { padding: 10px 0; font-size: 14px; }
 .item-card { grid-template-columns: minmax(48px, max-content) minmax(0, 1fr) 82px; gap: 16px; padding: 20px; scroll-margin-top: 18px; }
+.item-card.bg-gold-subtle { background-color: #fff0b8; }
+.item-card.bg-silver-subtle { background-color: #e3e8ee; }
+.item-card.bg-bronze-subtle { background-color: #f4d7bc; }
 .item-card:target { outline: 2px solid var(--bs-body-color); outline-offset: 2px; }
 .item-rank { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .item-summary { list-style: none; cursor: pointer; }

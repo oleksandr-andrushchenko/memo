@@ -177,8 +177,9 @@ For example, put this in `shared/data.json`:
   "due_date": "2026-12-01",
   "considered_positions": 5,
   "proposal_color_bands": [
-    {"count": 10, "color": "primary"},
-    {"count": 10, "color": "warning"}
+    {"count": 5, "color": "gold"},
+    {"count": 5, "color": "silver"},
+    {"count": 5, "color": "bronze"}
   ],
   "allow_multiple_votes": true,
   "github_url": "https://github.com/example/memo",
@@ -231,9 +232,9 @@ positive integer. Both appear above the proposal list. The count refers to the
 top proposals by votes. Each setting is optional and defaults to `null`. The
 due date is informational and voting remains available after it passes.
 Set `proposal_color_bands` to color consecutive groups of proposal cards in the
-active tab's order. Each entry specifies a positive `count` and a Bootstrap
+active tab's order. Each entry specifies a positive `count` and a
 `color` from `primary`, `secondary`, `success`, `danger`, `warning`, `info`,
-`light`, or `dark`. Cards use the subtle shade of each color. Omit the setting
+`light`, `dark`, `gold`, `silver`, or `bronze`. Cards use a subtle shade. Omit the setting
 or use `[]` for standard card backgrounds.
 Set `allow_multiple_votes` to `false` to limit each account to one active vote
 across all proposals. Voters withdraw their current vote before switching.
