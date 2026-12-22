@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,7 +58,7 @@ class ProductionToolingTests(unittest.TestCase):
     def deployment(self, path):
         self.migrate(True)
         with patch("aws.cloud_values", side_effect=lambda values: config.cloud_values(values, self.reader)):
-            return Deployment(path)
+            return Deployment(path, site_file=self.root / "data.json")
 
     def test_preflight_and_safe_aws_errors(self):
         values = check_settings(self.path)
@@ -304,6 +305,120 @@ class ProductionToolingTests(unittest.TestCase):
         with patch("validate_infra.load_template", incompatible), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, "deployment parameters"):
                 validate()
+
+    def test_stack_alias_controls_display_names_without_renaming_storage(self):
+        deployment = self.deployment(self.path)
+        deployment.stack = "new-name"
+        with patch.object(deployment, "output", return_value="existing"), patch.object(deployment, "deploy") as deploy:
+            deployment.execute("deploy-infra")
+        self.assertEqual(deploy.call_args.args[1], "new-name")
+        self.assertIn("DeploymentName=new-name", deploy.call_args.args[2])
+        resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
+        for logical_id in ("DynamoDBTable", "AuditTable", "SecurityTable", "UserPoolDomain", "ApiFunction"):
+            self.assertIn("${AWS::StackName}", str(resources[logical_id]["Properties"]))
+        for logical_id in ("UserPool", "HttpApi", "SiteCachePolicy", "DisabledCachePolicy", "SecurityHeaders", "OriginAccessControl"):
+            self.assertIn("${DeploymentName}", str(resources[logical_id]["Properties"]))
+
+    def test_no_redirect_stack_without_explicit_list(self):
+        deployment = self.deployment(self.path)
+        deployment.settings.update(REDIRECT_DOMAIN_NAME="stale.example", REDIRECT_HOSTED_ZONE_ID="ZOLD")
+        with patch("domain_redirects.aws_json") as reader, patch.object(deployment, "output", return_value="existing"), \
+                patch.object(deployment, "deploy") as deploy, patch("domain_redirects.redirect_template") as build:
+            for data in (None, {}, {"migration_domain": "old.example", "redirect_domains": []}):
+                if data is not None:
+                    deployment.site_file.write_text(json.dumps(data))
+                deploy.reset_mock()
+                deployment.execute("deploy-cert")
+                deployment.execute("deploy-infra")
+                self.assertEqual([c.args[1] for c in deploy.call_args_list], ["memo-prod-cert", "memo-prod"])
+                for call in deploy.call_args_list:
+                    self.assertIn("RedirectDomainName=", call.args[2])
+                    self.assertIn("RedirectHostedZoneId=", call.args[2])
+            reader.assert_not_called()
+            build.assert_not_called()
+        resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
+        self.assertNotIn("Condition", resources["CanonicalDNS"])
+        for group in ("DNS", "RedirectWWW"):
+            self.assertEqual(resources[group]["Condition"], "HasRedirect")
+
+    def test_deploy_uses_only_listed_redirect_domains(self):
+        deployment = self.deployment(self.path)
+        def zone(settings, *args):
+            name = args[args.index("--dns-name") + 1]
+            return {"HostedZones": [{"Name": name + ".", "Config": {"PrivateZone": False},
+                                     "Id": "/hostedzone/Z" + name.split(".")[0].upper()}]}
+
+        hosts = []
+
+        def capture(template, stack, extra=(), **kwargs):
+            if stack.endswith("-redirects"):
+                self.assertEqual(kwargs["region"], "us-east-1")
+                resources = json.loads(Path(template).read_text())["Resources"]
+                hosts.extend(resources["Distribution"]["Properties"]["DistributionConfig"]["Aliases"])
+
+        with patch("domain_redirects.aws_json", side_effect=zone), patch.object(deployment, "output", return_value="existing"), \
+                patch.object(deployment, "deploy", side_effect=capture) as deploy:
+            for names in (["old.example", "extra.example"], ["extra.example", "old.example"], ["extra.example"], ["old.example"]):
+                deployment.site_file.write_text(json.dumps({"domain_name": "memo.example.test",
+                                                            "migration_domain": "old.example", "redirect_domains": names}))
+                deploy.reset_mock()
+                deployment.execute("deploy-cert")
+                hosts.clear()
+                deployment.execute("deploy-infra")
+                for call in deploy.call_args_list[:2]:
+                    legacy = "old.example" in names
+                    self.assertIn("RedirectDomainName=" + ("old.example" if legacy else ""), call.args[2])
+                    self.assertIn("RedirectHostedZoneId=" + ("ZOLD" if legacy else ""), call.args[2])
+                if "extra.example" in names:
+                    self.assertEqual(hosts, ["extra.example", "www.extra.example"])
+                    self.assertEqual(deploy.call_args.args[1], "memo-prod-redirects")
+                else:
+                    self.assertEqual(deploy.call_count, 2)
+
+    def test_invalid_redirect_configuration_stops_before_cloudformation(self):
+        deployment = self.deployment(self.path)
+        with patch.object(deployment, "deploy") as deploy, patch("domain_redirects.aws_json") as reader:
+            for value in ("example.org", None, [42], ["www.example.org"], ["memo.example.test"],
+                          ["https://bad.example"], ["foo.example", "foo.example"], ["bad-.example"]):
+                deployment.site_file.write_text(json.dumps({"redirect_domains": value}))
+                with self.assertRaises(ValueError):
+                    deployment.execute("deploy-cert")
+            deployment.site_file.write_text('{"domain_name":"different.example"}')
+            with self.assertRaises(ValueError):
+                deployment.execute("deploy-infra")
+            reader.assert_not_called()
+            deployment.site_file.write_text('{"redirect_domains":["unknown.example"]}')
+            reader.return_value = {"HostedZones": []}
+            with self.assertRaisesRegex(ValueError, "public zone"):
+                deployment.execute("deploy-infra")
+            deploy.assert_not_called()
+
+    def test_redirect_domains_cover_assets_api_and_homepage(self):
+        resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
+        distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
+        assets = distribution["DefaultCacheBehavior"]["FunctionAssociations"]["Fn::If"]
+        self.assertEqual(assets, ["HasRedirect", [{"EventType": "viewer-request", "FunctionARN": "ViewerAddress.FunctionARN"}], "AWS::NoValue"])
+        for behavior in distribution["CacheBehaviors"]:
+            self.assertEqual(behavior["FunctionAssociations"][0]["EventType"], "viewer-request")
+            self.assertEqual(behavior["ViewerProtocolPolicy"], "redirect-to-https")
+        function = resources["ViewerAddress"]["Properties"]["FunctionCode"]
+        function = function.replace("${DomainName}", "new.example").replace("${RedirectDomainName}", "old.example")
+        subprocess.run(["node", "-"], input=function + """
+const assert = require('node:assert/strict');
+function visit(host, uri) {
+  return handler({viewer: {ip: '192.0.2.1'}, request: {uri, headers: {host: {value: host}},
+    querystring: {q: {value: 'a%20b'}, id: {multiValue: [{value: '1'}, {value: '2'}]}}}});
+}
+for (const host of ['old.example', 'www.old.example', 'WWW.NEW.EXAMPLE']) {
+  for (const path of ['/', '/index.html', '/api/health', '/social.png']) {
+    const result = visit(host, path);
+    assert.equal(result.statusCode, 308);
+    assert.equal(result.headers.location.value, 'https://new.example' + path + '?q=a%20b&id=1&id=2');
+  }
+}
+assert.equal(visit('new.example', '/').uri, '/api/home');
+assert.equal(visit('new.example', '/social.png').uri, '/social.png');
+""", check=True, text=True)
 
     def test_homepage_paths_use_uncached_api_rendering(self):
         resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]

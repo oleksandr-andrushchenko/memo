@@ -6,6 +6,12 @@ Parameters:
   Stage: {Type: String, AllowedValues: [dev, test, prod]}
   DomainName: {Type: String}
   HostedZoneId: {Type: String}
+  RedirectDomainName: {Type: String, Default: ''}
+  RedirectHostedZoneId: {Type: String, Default: ''}
+Conditions:
+  HasRedirect:
+    Fn::Not:
+      - Fn::Equals: [!Ref RedirectDomainName, '']
 Resources:
   Certificate:
     Type: AWS::CertificateManager::Certificate
@@ -14,9 +20,26 @@ Resources:
     Properties:
       DomainName: !Ref DomainName
       ValidationMethod: DNS
+      SubjectAlternativeNames:
+        Fn::If:
+          - HasRedirect
+          - [!Sub 'www.${DomainName}', !Ref RedirectDomainName, !Sub 'www.${RedirectDomainName}']
+          - !Ref AWS::NoValue
       DomainValidationOptions:
         - DomainName: !Ref DomainName
           HostedZoneId: !Ref HostedZoneId
+        - Fn::If:
+            - HasRedirect
+            - {DomainName: !Sub 'www.${DomainName}', HostedZoneId: !Ref HostedZoneId}
+            - !Ref AWS::NoValue
+        - Fn::If:
+            - HasRedirect
+            - {DomainName: !Ref RedirectDomainName, HostedZoneId: !Ref RedirectHostedZoneId}
+            - !Ref AWS::NoValue
+        - Fn::If:
+            - HasRedirect
+            - {DomainName: !Sub 'www.${RedirectDomainName}', HostedZoneId: !Ref RedirectHostedZoneId}
+            - !Ref AWS::NoValue
       Tags:
         - {Key: Project, Value: !Ref Project}
         - {Key: Owner, Value: !Ref Owner}

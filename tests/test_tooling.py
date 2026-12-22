@@ -54,12 +54,14 @@ class ToolingTests(unittest.TestCase):
         defaults = load_config({}, site)["site"]
         band = {"count": 5, "color": "primary"}
         site.write_text(json.dumps({
+            "redirect_domains": ["old.example"], "domain_name": "new.example", "migration_domain": "old.example",
             "_support_url": "not a URL", "notes": {"title": "ignored"}, "party_a": "Local A",
             "proposal_color_bands": [{**band, "note": "ignored"}],
         }))
         settings = load_config({}, site)["site"]
         self.assertEqual(settings["party_a"], "Local A")
         self.assertEqual(settings["support_url"], defaults["support_url"])
+        self.assertFalse({"redirect_domains", "domain_name", "migration_domain"} & settings.keys())
         self.assertNotIn("_support_url", settings)
         self.assertNotIn("notes", settings)
         self.assertEqual(settings["proposal_color_bands"], [band])
@@ -79,7 +81,7 @@ class ToolingTests(unittest.TestCase):
         env = self.root / ".env.prod"
         env.write_text("AWS_STACK=memo-dev\nAWS_PROJECT=profile-example\nAWS_REGION=eu-west-1\nAWS_OWNER=$(not-a-shell-command)\nAPP_STAGE=dev\nAPP_ENV=dev\nDOMAIN_NAME=memo.example\nHOSTED_ZONE_ID=ZEXAMPLE\nAPI_LAMBDA_CODE_TIMESTAMP=0123456789abcdef\n")
         original = env.read_text()
-        deployment = Deployment(env, dry_run=True)
+        deployment = Deployment(env, dry_run=True, site_file=self.root / "data.json")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             deployment.execute("deploy-infra")

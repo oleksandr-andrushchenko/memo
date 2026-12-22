@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def load_config(environ=None, site_file=None):
     env = os.environ if environ is None else environ
     site = json.loads((ROOT / "shared/data.default.json").read_text())
+    # Deployment-only domain settings are never part of public API configuration.
+    for key in ("domain_name", "redirect_domains", "migration_domain"):
+        site.pop(key, None)
     local = Path(site_file) if site_file else ROOT / "shared/data.json"
     if local.is_file():
         overrides = json.loads(local.read_text())

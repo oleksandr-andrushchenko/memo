@@ -2,11 +2,15 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: Memo static frontend and Lambda API with DynamoDB
 Parameters:
   Project: {Type: String}
+  # Mutable display names follow the deployment alias. Keep physical IDs tied to the original stack.
+  DeploymentName: {Type: String, AllowedPattern: '[a-zA-Z][a-zA-Z0-9-]{0,127}'}
   Owner: {Type: String}
   Stage: {Type: String, AllowedValues: [dev, test, prod]}
   Env: {Type: String, AllowedValues: [dev, prod], Default: dev}
   DomainName: {Type: String}
   HostedZoneId: {Type: String}
+  RedirectDomainName: {Type: String, Default: ''}
+  RedirectHostedZoneId: {Type: String, Default: ''}
   CertificateArn: {Type: String}
   CodeBucketName: {Type: String}
   ApiFuncS3Key: {Type: String}
@@ -15,6 +19,9 @@ Parameters:
   SESSourceArn: {Type: String, Default: ''}
   SESFromEmail: {Type: String, Default: ''}
 Conditions:
+  HasRedirect:
+    Fn::Not:
+      - Fn::Equals: [!Ref RedirectDomainName, '']
   IsProduction:
     Fn::Equals: [!Ref Stage, prod]
   HasParameters:
@@ -32,7 +39,7 @@ Resources:
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      UserPoolName: !Sub '${AWS::StackName}-users'
+      UserPoolName: !Sub '${DeploymentName}-users'
       UsernameAttributes: [email]
       UsernameConfiguration: {CaseSensitive: false}
       AutoVerifiedAttributes: [email]
@@ -243,7 +250,7 @@ Resources:
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
-      Name: !Sub '${AWS::StackName}-api'
+      Name: !Sub '${DeploymentName}-api'
       ProtocolType: HTTP
   ApiIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -297,7 +304,7 @@ Resources:
     Type: AWS::CloudFront::OriginAccessControl
     Properties:
       OriginAccessControlConfig:
-        Name: !Sub '${AWS::StackName}-site'
+        Name: !Sub '${DeploymentName}-site'
         OriginAccessControlOriginType: s3
         SigningBehavior: always
         SigningProtocol: sigv4
@@ -309,8 +316,22 @@ Resources:
       FunctionConfig:
         Comment: Replace any client-supplied viewer address at the API edge
         Runtime: cloudfront-js-2.0
-      FunctionCode: |
+      FunctionCode: !Sub |
         function handler(event) {
+          var request = event.request;
+          var host = request.headers.host.value.toLowerCase().split(':')[0].replace(/\.$/, '');
+          if ('${RedirectDomainName}' && (host === '${RedirectDomainName}' ||
+              host === 'www.${RedirectDomainName}' || host === 'www.${DomainName}')) {
+            var pairs = [];
+            Object.keys(request.querystring).forEach(function (key) {
+              var entry = request.querystring[key];
+              (entry.multiValue || [entry]).forEach(function (item) {
+                pairs.push(key + '=' + item.value);
+              });
+            });
+            var location = 'https://${DomainName}' + request.uri + (pairs.length ? '?' + pairs.join('&') : '');
+            return {statusCode: 308, headers: {location: {value: location}, 'cache-control': {value: 'no-store'}}};
+          }
           event.request.headers['x-memo-viewer-ip'] = {value: event.viewer.ip};
           if (event.request.uri === '/' || event.request.uri === '/index.html') {
             event.request.uri = '/api/home';
@@ -321,7 +342,7 @@ Resources:
     Type: AWS::CloudFront::CachePolicy
     Properties:
       CachePolicyConfig:
-        Name: !Sub '${AWS::StackName}-no-cache'
+        Name: !Sub '${DeploymentName}-no-cache'
         MinTTL: 0
         DefaultTTL: 0
         MaxTTL: 0
@@ -334,7 +355,7 @@ Resources:
     Type: AWS::CloudFront::CachePolicy
     Properties:
       CachePolicyConfig:
-        Name: !Sub '${AWS::StackName}-site'
+        Name: !Sub '${DeploymentName}-site'
         MinTTL: 0
         DefaultTTL: 300
         MaxTTL: 86400
@@ -348,7 +369,7 @@ Resources:
     Type: AWS::CloudFront::ResponseHeadersPolicy
     Properties:
       ResponseHeadersPolicyConfig:
-        Name: !Sub '${AWS::StackName}-security'
+        Name: !Sub '${DeploymentName}-security'
         SecurityHeadersConfig:
           ContentTypeOptions: {Override: true}
           FrameOptions: {FrameOption: DENY, Override: true}
@@ -368,7 +389,11 @@ Resources:
         Enabled: true
         IPV6Enabled: true
         HttpVersion: http2and3
-        Aliases: [!Ref DomainName]
+        Aliases:
+          Fn::If:
+            - HasRedirect
+            - [!Ref DomainName, !Sub 'www.${DomainName}', !Ref RedirectDomainName, !Sub 'www.${RedirectDomainName}']
+            - [!Ref DomainName]
         ViewerCertificate:
           AcmCertificateArn: !Ref CertificateArn
           SslSupportMethod: sni-only
@@ -391,6 +416,12 @@ Resources:
           CachedMethods: [GET, HEAD]
           Compress: true
           CachePolicyId: !Ref SiteCachePolicy
+          FunctionAssociations:
+            Fn::If:
+              - HasRedirect
+              - - EventType: viewer-request
+                  FunctionARN: !GetAtt ViewerAddress.FunctionARN
+              - !Ref AWS::NoValue
           ResponseHeadersPolicyId: !Ref SecurityHeaders
         CacheBehaviors:
           - PathPattern: '/'
@@ -417,7 +448,7 @@ Resources:
             ResponseHeadersPolicyId: !Ref SecurityHeaders
           - PathPattern: /api/*
             TargetOriginId: api
-            ViewerProtocolPolicy: https-only
+            ViewerProtocolPolicy: redirect-to-https
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
             CachedMethods: [GET, HEAD]
             CachePolicyId: !Ref DisabledCachePolicy
@@ -441,7 +472,20 @@ Resources:
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+  # The old apex and the canonical apex keep independent record groups.
   DNS:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: HasRedirect
+    Properties:
+      HostedZoneId: !Ref RedirectHostedZoneId
+      RecordSets:
+        - Name: !Ref RedirectDomainName
+          Type: A
+          AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
+        - Name: !Ref RedirectDomainName
+          Type: AAAA
+          AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
+  CanonicalDNS:
     Type: AWS::Route53::RecordSetGroup
     Properties:
       HostedZoneId: !Ref HostedZoneId
@@ -450,6 +494,30 @@ Resources:
           Type: A
           AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
         - Name: !Ref DomainName
+          Type: AAAA
+          AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
+        - Fn::If:
+            - HasRedirect
+            - Name: !Sub 'www.${DomainName}'
+              Type: A
+              AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
+            - !Ref AWS::NoValue
+        - Fn::If:
+            - HasRedirect
+            - Name: !Sub 'www.${DomainName}'
+              Type: AAAA
+              AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
+            - !Ref AWS::NoValue
+  RedirectWWW:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: HasRedirect
+    Properties:
+      HostedZoneId: !Ref RedirectHostedZoneId
+      RecordSets:
+        - Name: !Sub 'www.${RedirectDomainName}'
+          Type: A
+          AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
+        - Name: !Sub 'www.${RedirectDomainName}'
           Type: AAAA
           AliasTarget: {DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2}
 Outputs:

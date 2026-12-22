@@ -198,6 +198,8 @@ An optional `question` takes precedence over `title` for the heading and browser
 title by default. `MEMO_QUESTION` is its environment override. These fields are
 rendered in the initial HTML
 
+Configure [domain redirects](docs/production-configuration.md#domain-redirects) in `shared/data.json` with `redirect_domains`. An absent or empty list skips building the extra CloudFormation stack
+
 Optional fields in `shared/data.json` let you tailor public copy and metadata:
 
 | Key | Default when omitted or blank |

@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from domain_redirects import deploy_redirects, public_zone, read_domains
 from production_config import (
     CONFIG_KEYS, LOCAL_KEYS, SECRET_KEYS, aws_json, bootstrap_values, cloud_values, read_env,
     validate_settings, write_bootstrap,
@@ -82,7 +83,8 @@ def validate_invalidation_paths(paths):
 
 
 class Deployment:
-    def __init__(self, env_file, dry_run=False):
+    def __init__(self, env_file, dry_run=False, *, site_file=None):
+        self.site_file = Path(site_file) if site_file else ROOT / "shared/data.json"
         self.path = Path(env_file).resolve()
         self.settings = read_env(self.path)
         if "PROD_CONFIG_PREFIX" in self.settings or "PROD_SECRETS_PREFIX" in self.settings:
@@ -129,6 +131,17 @@ class Deployment:
         if not self.settings.get("DOMAIN_NAME") or not self.settings.get("HOSTED_ZONE_ID"):
             raise ValueError("Set DOMAIN_NAME and HOSTED_ZONE_ID in .env.prod")
 
+    def domain_parameters(self):
+        self.require_domain()
+        target = self.settings["DOMAIN_NAME"]
+        primary, additional = read_domains(self.site_file, target)
+        names = ([primary] if primary else []) + additional
+        zones = {name: f"ZDRYRUN{i}" if self.dry_run else public_zone(self.settings, name)
+                 for i, name in enumerate(names)}
+        params = [f"DomainName={target}", f"HostedZoneId={self.settings['HOSTED_ZONE_ID']}",
+                  f"RedirectDomainName={primary}", f"RedirectHostedZoneId={zones.pop(primary, '')}"]
+        return params, zones
+
     def execute(self, action):
         settings = self.settings
         if action.startswith("get-"):
@@ -137,8 +150,8 @@ class Deployment:
         if action == "deploy-code":
             return self.deploy("cf-code.yml", self.stack + "-code")
         if action == "deploy-cert":
-            self.require_domain()
-            return self.deploy("cf-cert.yml", self.stack + "-cert", [f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}"], region="us-east-1")
+            parameters, _ = self.domain_parameters()
+            return self.deploy("cf-cert.yml", self.stack + "-cert", parameters, region="us-east-1")
         if action == "upload-code":
             version = (ROOT / ".code-build/api-version").read_text().strip()
             if not re.fullmatch(r"[a-f0-9]{16}", version):
@@ -152,13 +165,16 @@ class Deployment:
                 write_bootstrap(self.path, state)
             return
         if action == "deploy-infra":
-            self.require_domain()
+            parameters, zones = self.domain_parameters()
             version = settings.get("API_LAMBDA_CODE_TIMESTAMP", "")
             if not re.fullmatch(r"[a-f0-9]{16}", version):
                 raise ValueError("Run make deploy-code-files first to upload a versioned Lambda ZIP")
             certificate = self.output(self.stack + "-cert", "CertificateArn", "us-east-1")
             bucket = self.output(self.stack + "-code", "CodeBucketName")
-            return self.deploy("cf.yml", self.stack, [f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}", f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
+            self.deploy("cf.yml", self.stack, [f"DeploymentName={self.stack}", f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", *parameters, f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
+            if zones:
+                deploy_redirects(self, zones)
+            return
         if action == "upload-site":
             bucket = self.output(self.stack, "SiteBucketName")
             # Never sync a reused directory. A local preview can contain stale files.
@@ -195,6 +211,11 @@ def main():
             values = check_settings(args.env_file)
             if args.action == "check-aws":
                 check_aws(values, args.expected_account)
+                primary, additional = read_domains(ROOT / "shared/data.json", values["DOMAIN_NAME"])
+                for domain in [primary, *additional]:
+                    if domain:
+                        public_zone(values, domain)
+                        print("Verified redirect zone", domain)
             elif not values.get("PROD_CONFIG_PREFIX"):
                 print("Migration input validated. Apply SSM migration before deployment")
             else:

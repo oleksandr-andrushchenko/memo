@@ -12,9 +12,12 @@ def validate():
         templates[filename] = template
         print(f"Parsed {filename}")
     template = templates["cf.yml"]
-    required = {"Project", "Owner", "Stage", "Env", "DomainName", "HostedZoneId", "CertificateArn",
+    required = {"Project", "DeploymentName", "Owner", "Stage", "Env", "DomainName", "HostedZoneId", "CertificateArn",
                 "CodeBucketName", "ApiFuncS3Key", "ParameterPrefix", "GoogleCredentialsSecretArn",
                 "SESSourceArn", "SESFromEmail"}
+    for filename in ("cf.yml", "cf-cert.yml"):
+        if not {"RedirectDomainName", "RedirectHostedZoneId"}.issubset(templates[filename]["Parameters"]):
+            raise ValueError(f"Missing redirect deployment parameters in {filename}")
     if not required.issubset(template["Parameters"]):
         raise ValueError("Application template does not accept the deployment parameters")
     for filename, outputs in (

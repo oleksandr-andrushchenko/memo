@@ -4,6 +4,14 @@ Memo follows the deployment practices ported from SysDesPro. Production jobs and
 require a bootstrap pointing to AWS Systems Manager Parameter Store. Start from `.env.prod.example`, keep real
 configuration untracked, and use `make deployment` (alias of `make deploy`)
 
+## Deployment names
+
+For HumanAIMemo, use `humanaimemo` as the AWS profile, project and stack name. The production parameter path is `/humanaimemo/prod/`. The application and code stacks are in `us-west-2`, and the certificate stack is in `us-east-1`
+
+CloudFormation aliases `humanaimemo`, `humanaimemo-code` and `humanaimemo-cert` point to the existing stacks. The AWS console and stack ARNs still show their original names. Keep these aliases in place. Before deploying, confirm that each alias resolves to the expected stack with `aws cloudformation describe-stacks` in its region
+
+The deployment passes the alias as `DeploymentName` for resources that support changes to their display names. The template keeps `AWS::StackName` for stable identifiers such as table names, the Cognito domain and Lambda function name. The original parameter path is retained for recovery. Update only the active path
+
 ## Shared deployment lock
 
 Deployment, standalone build, preflight and stack-inspection Make targets acquire `.production-deploy.lock`
@@ -159,3 +167,32 @@ docker compose -f docker-compose.scripts.production.yml run --rm --build \
 From worktrees, set `PROD_CONFIG_DIR` to the main production-file directory
 (recorded in the worktree `.env`). The service mounts that directory, rather than
 the file, so atomic bootstrap updates and the common lock remain visible
+
+## Domain redirects
+
+Edit the ignored `shared/data.json` in the deploying worktree. Keep this configuration with the other site settings. These are the current HumanAIMemo domains
+
+```json
+{
+  "domain_name": "humanaimemo.org",
+  "redirect_domains": [
+    "human-ai-memo.org",
+    "humanaimemo.com",
+    "humanaimemo.net",
+    "humainaimemo.org",
+    "humanaipemo.com"
+  ],
+  "migration_domain": "human-ai-memo.org"
+}
+```
+
+- `domain_name` checks that the site belongs to the configured production domain. If present it must match `DOMAIN_NAME`. The primary hosted zone still comes from `HOSTED_ZONE_ID`
+- `redirect_domains` is the complete list of public source domains. Enter lowercase apex names, without a scheme, path or www prefix. Each entry covers both the apex and www. The deployment looks up the public Route 53 zones. Duplicate names, redirects to the destination and missing or ambiguous zones stop deployment
+- `migration_domain` keeps the original domain on the application distribution. It has no effect unless its value is also in `redirect_domains`. Keep this field stable when editing the list. This distribution also redirects the canonical www name while the original domain is enabled
+- The other entries share the optional `<stack>-redirects` distribution in us-east-1. Its certificate supports five apex and www pairs. Changing list order does not transfer domains between distributions
+
+Use `make preflight EXPECTED_ACCOUNT=...` to check AWS and zone ownership. For domain changes use `make deploy`, which updates the main certificate before the application stack. The `deploy-infra` step also builds and deploys the additional redirect stack when needed. The scripts no longer take positional domains or use the legacy SSM redirect settings
+
+With a missing or empty list the main stack disables redirect aliases and retains the canonical apex. No additional redirect template is built. Skipping the separate stack leaves any previously deployed copy in place. Retire that stack separately if removing all its domains. When additional entries remain, the next infrastructure deployment updates that stack to the new list
+
+Redirects use HTTP 308 and preserve paths and query values. Keep the source registrations active. Domain registration and auto-renewal remain separate Route 53 settings

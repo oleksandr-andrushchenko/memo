@@ -1,4 +1,7 @@
 {
+  "domain_name": "",
+  "redirect_domains": [],
+  "migration_domain": "",
   "project_name": "Memo",
   "tagline": "",
   "question": "",
