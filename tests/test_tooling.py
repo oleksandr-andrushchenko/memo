@@ -7,7 +7,8 @@ import zipfile
 from pathlib import Path
 
 from app_config import load_config
-from aws import Deployment, read_env
+from aws import Deployment
+from production_config import read_env
 from generate_lambda_build import build as build_lambda
 from generate_site_build import build as build_site
 from memo.store import Store
@@ -21,12 +22,16 @@ class ToolingTests(unittest.TestCase):
 
     def test_build_outputs_exclude_secrets_and_runtime_files(self):
         site = build_site(self.root / "site", store=Store(self.root / "build.sqlite3"))
-        self.assertEqual({path.name for path in site.iterdir()}, {"index.html", "styles.css", "scripts.js", "share.mjs", "feed.mjs", "auth.mjs", "forms.mjs", "favicon.svg"})
+        self.assertEqual({path.name for path in site.iterdir()}, {"index.html", "styles.css", "scripts.js", "share.mjs", "feed.mjs", "auth.mjs", "forms.mjs", "favicon.svg", "favicon-48.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "social.png", "site.webmanifest", "robots.txt", "vendor"})
         package = build_lambda(self.root / "code")
         first = package.read_bytes()
         self.assertEqual(build_lambda(self.root / "code").read_bytes(), first)
         with zipfile.ZipFile(package) as archive:
             self.assertIn("handler.py", archive.namelist())
+            local = Path(__file__).resolve().parents[1] / "shared/data.json"
+            self.assertEqual("shared/data.json" in archive.namelist(), local.is_file())
+            if local.is_file():
+                self.assertTrue(archive.read("shared/data.json") == local.read_bytes(), "Site settings differ")
             self.assertIn("shared/memo/dynamo_store.py", archive.namelist())
             for path in archive.namelist():
                 self.assertNotIn(".env", path)

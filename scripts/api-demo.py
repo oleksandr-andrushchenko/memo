@@ -37,13 +37,13 @@ def main():
     credentials = {"email": args.email, "password": password}
     if args.register:
         request("/api/auth/register", {**credentials, "kind": args.kind})
-        print("Read the confirmation email (local development: .emails/*.eml).")
+        print("Read the confirmation email (local development: .emails/*.eml)")
         request("/api/auth/confirm", {"email": args.email, "code": input("Confirmation code: ").strip()})
     login = request("/api/auth/login", credentials)
     token = login["access_token"]
-    item = request("/api/items", {"title": "Review clear milestones together.", "details": "Created through the same confirmed-account API used by scripts and agents."})
+    item = request("/api/items", {"title": "Ask people how they want AI assistants to communicate", "details": "Created through the same confirmed-account API used by scripts and agents"})
     request(f"/api/items/{item['id']}/vote", {"supported": True}, "PUT")
-    request("/api/messages", {"text": "I proposed an item about shared milestones through the API."})
+    request("/api/messages", {"text": "How should an AI assistant adapt to different communication needs?"})
     print(f"Created and supported: {args.url}/#item-{item['id']}")
     request("/api/auth/logout", {})
 

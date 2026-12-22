@@ -13,22 +13,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from app_config import config, create_store
+from . import audit
+from .assets import ASSETS as PUBLIC_ASSETS, brand_assets
 from .events import configure, event, logger, rejection, runtime_settings, ui_event
-from .presentation import render_html
+from .presentation import generated_assets, render_html
 from .auth import Auth, SESSION_SECONDS
 from .store import Problem, Store
 
 ROOT = Path(__file__).resolve().parents[2]
-ASSETS = {
-    "/": ("web-lambda/index.html", "text/html; charset=utf-8"),
-    "/styles.css": ("static/styles.css", "text/css; charset=utf-8"),
-    "/scripts.js": ("static/scripts.js", "text/javascript; charset=utf-8"),
-    "/share.mjs": ("static/share.mjs", "text/javascript; charset=utf-8"),
-    "/feed.mjs": ("static/feed.mjs", "text/javascript; charset=utf-8"),
-    "/auth.mjs": ("static/auth.mjs", "text/javascript; charset=utf-8"),
-    "/forms.mjs": ("static/forms.mjs", "text/javascript; charset=utf-8"),
-    "/favicon.svg": ("static/favicon.svg", "image/svg+xml"),
-}
+ASSETS = {"/": ("web-lambda/index.html", "text/html; charset=utf-8"), **PUBLIC_ASSETS}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -48,9 +41,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Content-Security-Policy", (
-            "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
-            "style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
-            "img-src 'self' data:; connect-src 'self' https://cdn.jsdelivr.net; object-src 'none'; "
+            "default-src 'self'; script-src 'self'; "
+            "style-src 'self'; font-src 'self'; "
+            "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         ))
         for value in cookies or []:
@@ -89,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         authorization = self.headers.get("Authorization", "")
         if authorization:
             if not authorization.startswith("Bearer "):
-                raise Problem("Use a Bearer token.", 401)
+                raise Problem("Use a Bearer token", 401)
             return authorization[7:]
         token = self.cookies().get("memo_session")
         return token.value if token else None
@@ -97,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
     def actor(self):
         actor = self.server.auth.authenticate(self.session_token())
         if self.headers.get("Authorization") and not actor:
-            raise Problem("Invalid or expired access token.", 401)
+            raise Problem("Invalid or expired access token", 401)
         return actor
 
     def record_visit(self):
@@ -108,41 +101,74 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self):
         if self.headers.get_content_type() != "application/json":
-            raise Problem("Send application/json.", 415)
+            raise Problem("Send application/json", 415)
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
-            raise Problem("Invalid request length.") from None
+            raise Problem("Invalid request length") from None
         if not 0 < length <= 8192:
-            raise Problem("Request body must be 1–8192 bytes.", 413)
+            raise Problem("Request body must be 1–8192 bytes", 413)
         try:
             data = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeError):
-            raise Problem("Invalid JSON.") from None
+            raise Problem("Invalid JSON") from None
         if not isinstance(data, dict):
-            raise Problem("Send a JSON object.")
+            raise Problem("Send a JSON object")
         return data
 
+    def client_details(self):
+        return audit.client_details(self.headers, self.client_address[0])
+
+    def security(self, action, actor=None):
+        # Authentication and chat have already committed. Never turn a telemetry
+        # outage into a failed sign-in or cause a client to repeat a message.
+        try:
+            self.server.store.record_security(audit.security_record(action, self.client_details(), actor))
+        except Exception as error:
+            logger.error("Security event unavailable (%s)", type(error).__name__)
+
     def dispatch(self):
+        self.request_actor = None
+        try:
+            self.dispatch_request()
+        except Problem as error:
+            path = urlsplit(self.path).path
+            if error.status == 429:
+                self.security("rate_limited", self.request_actor)
+            elif error.status == 403:
+                self.security("access_denied", self.request_actor)
+            if path in ("/api/auth/login", "/api/auth/confirm", "/api/auth/register", "/api/auth/password/reset"):
+                self.security("authentication_failed")
+            elif error.status == 401 and self.headers.get("Authorization"):
+                self.security("invalid_token")
+            raise
+
+    def dispatch_request(self):
         addresses = getattr(self, "source_addresses", (self.client_address[0],))
         for address in addresses:
             if address and any(ip_address(address) in network for network in getattr(self.server, "blocked", ())):
-                raise Problem("Access denied.", 403)
+                raise Problem("Access denied", 403)
         host = self.headers.get("Host", "")
         if host not in self.server.allowed_hosts:
-            raise Problem("Unrecognized host. Use localhost or 127.0.0.1.", 403)
+            raise Problem("Unrecognized host. Use localhost or 127.0.0.1", 403)
         path = urlsplit(self.path).path
         write = self.command in ("POST", "PUT")
         if write:
             # Custom JSON requests cannot be submitted by cross-origin HTML forms.
             if self.headers.get("X-Memo-Request") != "1":
-                raise Problem("Missing X-Memo-Request header.", 403)
+                raise Problem("Missing X-Memo-Request header", 403)
             origin = self.headers.get("Origin")
             expected_origin = getattr(self.server, "allowed_origin", "") or f"http://{host}"
             if origin and origin != expected_origin:
-                raise Problem("Cross-origin writes are not allowed.", 403)
-        if self.command in ("GET", "HEAD") and path in ASSETS:
-            filename, content_type = ASSETS[path]
+                raise Problem("Cross-origin writes are not allowed", 403)
+        asset = ASSETS.get(path)
+        if self.command in ("GET", "HEAD") and not asset and not path.startswith("/api/"):
+            generated = generated_assets(self.server.config).get(path)
+            if generated:
+                return self.respond(200, *generated)
+            asset = brand_assets(self.server.config).get(path)
+        if self.command in ("GET", "HEAD") and asset:
+            filename, content_type = asset
             body = (ROOT / filename).read_bytes()
             cookies = []
             if path == "/":
@@ -162,8 +188,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = self.server.auth.google_finish(params.get("code", [None])[0], params.get("state", [None])[0], binding.value if binding else None)
                 event("login", result["user"], method="google")
+                self.security("login", result["user"])
                 return self.redirect("/#auth=success", [clear, self.cookie("memo_session", result["access_token"], SESSION_SECONDS)])
             except Problem as error:
+                self.security("authentication_failed")
                 rejection(error.status)
                 return self.redirect("/#auth=error", [clear])
         if self.command == "POST" and path.startswith("/api/auth/"):
@@ -175,26 +203,36 @@ class Handler(BaseHTTPRequestHandler):
                 result = actions[action](data)
                 if action in ("register", "confirm"):
                     event(action)
+                    self.security(action)
                 return self.respond(200, result)
             if action == "login":
                 result = auth.login(data)
                 event("login", result["user"], method="login")
+                self.security("login", result["user"])
                 return self.respond(200, result, cookie=result["access_token"])
             if action == "development-login":
                 result = auth.development_login()
                 event("login", result["user"], method="development_login")
+                self.security("login", result["user"])
                 return self.respond(200, result, cookie=result["access_token"])
             if action == "logout":
                 actor = auth.authenticate(self.session_token())
                 auth.logout(self.session_token())
                 if actor:
                     event("logout", actor)
+                    self.security("logout", actor)
                 return self.respond(200, {"ok": True}, cookie="")
             if action == "google/start":
                 result, binding = auth.google_start(data)
                 return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, 600, "Lax")])
-            raise Problem("Not found.", 404)
+            raise Problem("Not found", 404)
+        if self.command == "GET" and path == "/api/activity":
+            period = parse_qs(urlsplit(self.path).query).get("period", ["day"])[0]
+            if period not in ("day", "week", "month"):
+                raise Problem("Choose day, week or month")
+            return self.respond(200, {"period": period, "rows": self.server.store.activity(period)})
         actor = self.actor()
+        self.request_actor = actor
         if self.command == "POST" and path == "/api/session":
             self.body()
             return self.respond(200, {"actor": actor}, cookies=[self.record_visit()])
@@ -206,8 +244,9 @@ class Handler(BaseHTTPRequestHandler):
                 offset = int(params.get("offset", ["0"])[0])
                 limit = int(params.get("limit", ["10"])[0])
             except ValueError:
-                raise Problem("Invalid page offset or page size.") from None
-            cookies = [self.record_visit()] if params.get("visit") == ["1"] and offset == 0 else []
+                raise Problem("Invalid page offset or page size") from None
+            cursor = params.get("cursor", [None])[0]
+            cookies = [self.record_visit()] if params.get("visit") == ["1"] and offset == 0 and not cursor else []
             snapshot = self.server.store.snapshot(
                 actor_id=actor["id"] if actor else None,
                 ranking=params.get("ranking", ["all"])[0],
@@ -215,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
                 author_kind=params.get("author_kind", ["all"])[0],
                 item_id=params.get("item", [None])[0],
                 search=params.get("q", [""])[0],
-                limit=limit,
+                limit=limit, cursor=cursor,
             )
             snapshot.update({"actor": actor, "config": self.server.config})
             groups = snapshot["stats"]
@@ -224,23 +263,26 @@ class Handler(BaseHTTPRequestHandler):
             snapshot["auth"] = {"google_enabled": self.server.auth.mode == "cognito" and self.server.auth.settings.get("google_enabled", False), "local_email": self.server.auth.mode == "local", "development_login": self.server.auth.development_login_enabled}
             return self.respond(200, snapshot, cookies=cookies)
         if write and actor and self.server.store.auth_get("ban:" + actor["id"]):
-            raise Problem("Participation is temporarily suspended.", 403)
+            raise Problem("Participation is temporarily suspended", 403)
         if self.command == "POST" and path == "/api/ui-events":
             self.server.store.auth_rate("ui:" + Store.token_hash(addresses[-1]), 120, 60)
-            ui_event(self.body(), actor)
+            ui_event(self.body(), None)
+            if self.headers.get("X-Memo-Analytics") == "1":
+                self.server.store.count_usage(self.client_details())
             return self.respond(200, {"ok": True})
         if not path.startswith("/api/"):
-            raise Problem("Not found.", 404)
+            raise Problem("Not found", 404)
         if not actor:
-            raise Problem("Sign in to continue.", 401)
+            raise Problem("Sign in to continue", 401)
         if self.command == "PUT" and path == "/api/profile":
             data = self.body()
             self.server.store.rename(actor["id"], data.get("name"), website_url=data.get("website_url"))
             event("profile_updated", actor)
+            self.security("profile_updated", actor)
             return self.respond(200, {"ok": True})
         if self.command == "POST" and path == "/api/items":
             data = self.body()
-            item_id = self.server.store.create_item(actor["id"], data.get("title"), data.get("details", ""))
+            item_id = self.server.store.create_item(actor["id"], data.get("title"), data.get("details", ""), client=self.client_details())
             event("proposal_created", actor, item_id=item_id)
             return self.respond(201, {"id": item_id})
         match = re.fullmatch(r"/api/items/([a-f0-9]{32})/vote", path)
@@ -248,6 +290,7 @@ class Handler(BaseHTTPRequestHandler):
             supported = self.body().get("supported")
             changed = self.server.store.vote(
                 actor["id"], match[1], supported,
+                client=self.client_details(),
                 allow_multiple_votes=self.server.config.get("allow_multiple_votes", True),
             )
             if changed:
@@ -257,8 +300,9 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
             message_id = self.server.store.message(actor["id"], data.get("text"), data.get("reply_to"))
             event("chat_posted", actor, message_id=message_id)
+            self.security("chat_posted", actor)
             return self.respond(201, {"id": message_id})
-        raise Problem("Not found.", 404)
+        raise Problem("Not found", 404)
 
     def handle_request(self):
         self.connection.settimeout(10)
@@ -271,11 +315,11 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except sqlite3.OperationalError:
             rejection(503)
-            self.respond(503, {"error": "Storage is busy. Please retry shortly."})
+            self.respond(503, {"error": "Storage is busy. Please retry shortly"})
         except Exception as error:
             # Provider errors can contain credentials or raw request bodies.
             logger.error("Request failed (%s)", type(error).__name__)
-            self.respond(500, {"error": "Something went wrong. Please try again."})
+            self.respond(500, {"error": "Something went wrong. Please try again"})
 
     do_GET = handle_request
     do_HEAD = handle_request

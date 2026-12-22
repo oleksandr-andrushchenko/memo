@@ -3,6 +3,7 @@ import html
 import io
 import json
 import re
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,38 @@ class PresentationTests(unittest.TestCase):
     def settings(self, **values):
         return load_config({"MEMO_DB": str(self.path / "test.sqlite3"), **values}, site_file=self.path / "unused.json")
 
+    def test_ga4_requires_a_configured_production_site(self):
+        site = self.settings()["site"]
+        marker = 'id="google-analytics" data-id='
+        self.assertNotIn(marker, render_html(self.template, {**site, "mode": "prod"}))
+        site_file = self.path / "site.json"
+        site_file.write_text('{"google_analytics_id":"G-123456ABCD"}')
+        site = load_config({}, site_file)["site"]
+        for mode in ("local", "test", "dev"):
+            self.assertNotIn(marker, render_html(self.template, {**site, "mode": mode}))
+        build(self.path, snapshot={}, settings={"site": {**site, "mode": "prod"}})
+        page = (self.path / "index.html").read_text()
+        self.assertEqual(page.count(f'{marker}"G-123456ABCD"'), 1)
+        for invalid in (None, "GTM-123", 'G-123"><script>'):
+            site_file.write_text(json.dumps({"google_analytics_id": invalid}))
+            with self.assertRaisesRegex(ValueError, "google_analytics_id"):
+                load_config({}, site_file)
+
+    def test_living_draft_is_readable_before_the_first_principle(self):
+        site_file = self.path / "site.json"
+        site_file.write_text(json.dumps({
+            "project_name": "Human–AI Memorandum", "tagline": "Our shared future. Our shared principles.",
+            "question": "How should humans and AI live together?", "party_a": "Humans", "party_b": "AI",
+        }))
+        page = render_html(self.template, load_config({}, site_file)["site"])
+        self.assertIn('id="parties">Humans + AI</span>', page)
+        self.assertIn('id="memo-title">How should humans and AI live together?</h1>', page)
+        self.assertIn('property="og:site_name" content="Human–AI Memorandum"', page)
+        self.assertIn("Our shared future. Our shared principles", page)
+        self.assertIn("Propose the first principle", page)
+        self.assertNotIn("Both parties approve", page)
+        self.assertNotIn("<article", page)
+
     def test_default_introduction_matches_api_configuration_before_javascript(self):
         settings = self.settings(PARTY_A="Residents", PARTY_B="Organizers")
         site = settings["site"]
@@ -41,7 +74,7 @@ class PresentationTests(unittest.TestCase):
         rendered = render_html(self.template, site)
         self.assertIn(html.escape(site["title"]), rendered)
         self.assertIn(html.escape(site["purpose"]), rendered)
-        self.assertIn(f'<meta name="apple-mobile-web-app-title" content="{html.escape(site["title"], quote=True)}">', rendered)
+        self.assertIn('<meta name="apple-mobile-web-app-title" content="Memo">', rendered)
         self.assertNotIn("<em>clear</em>", rendered)
         self.assertIn(f'<title>{html.escape(site["title"])} — Memo</title>', rendered)
 
@@ -51,7 +84,7 @@ class PresentationTests(unittest.TestCase):
             output = build(self.path / "site")
         page = (output / "index.html").read_text()
         self.assertIn('<h1 class="mb-0" id="memo-title">Our shared garden</h1>', page)
-        self.assertIn('id="memo-purpose">Agree how to maintain the garden.</p>', page)
+        self.assertIn('id="memo-purpose">Agree how to maintain the garden</p>', page)
 
     def test_live_site_build_renders_configured_search_social_and_page_copy(self):
         site_file = self.path / "site.json"
@@ -68,24 +101,58 @@ class PresentationTests(unittest.TestCase):
         }, site_file=site_file)
         page = (build(self.path / "site", settings=settings, snapshot={}) / "index.html").read_text()
         self.assertIn("<title>Park plan &amp; proposals</title>", page)
-        self.assertIn('content="Vote on &quot;park care&quot; &lt;proposals&gt;."', page)
+        self.assertIn('content="Vote on &quot;park care&quot; &lt;proposals&gt;"', page)
         self.assertIn('<meta property="og:title" content="Park plan &amp; proposals">', page)
         self.assertIn('<link rel="canonical" href="https://memo.example/">', page)
         self.assertIn('<meta property="og:url" content="https://memo.example/">', page)
-        self.assertNotIn('name="robots"', page)
+        self.assertIn('name="robots" content="max-image-preview:large"', page)
         self.assertIn('id="memo-title">How should we care for the park?</h1>', page)
         self.assertIn(
             '<span id="voting-instructions">Choose the priorities you support.</span> '
-            '<span id="intro-voting-rule">Each account can vote for more than one proposal.</span>',
+            '<span id="intro-voting-rule">Each account can support more than one principle</span>',
             page,
         )
         self.assertIn('id="proposal-button-label">Suggest a park improvement</span>', page)
-        self.assertRegex(page, r'<p\b[^>]*\bid="about-intro"[^>]*>Read the plan &amp; share your feedback\.</p>')
+        self.assertRegex(page, r'<p\b[^>]*\bid="about-intro"[^>]*>Read the plan &amp; share your feedback</p>')
+
+    def test_brand_and_crawl_files_follow_the_selected_site(self):
+        source = self.path / "site.json"
+        source.write_text(json.dumps({
+            "brand_icon": "human-ai", "project_name": "Human–AI Memorandum", "short_name": "Human–AI",
+            "social_image_alt": "Person & robot", "seo_description": "Safe </script> copy.",
+        }))
+        settings = load_config({"APP_STAGE": "prod", "PUBLIC_URL": "https://memo.example/index.html?x=1#top"}, source)
+        output = build(self.path / "site", settings=settings, snapshot={})
+        page = (output / "index.html").read_text()
+        self.assertIn('id="brand-name" class="text-truncate">Human–AI Memorandum</span>', page)
+        self.assertIn('name="twitter:card" content="summary_large_image"', page)
+        self.assertEqual(page.count('content="https://memo.example/social.png"'), 2)
+        self.assertEqual(page.count('content="Person &amp; robot"'), 2)
+        schema = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', page)[1])
+        self.assertEqual(schema["description"], "Safe </script> copy")
+        self.assertEqual(schema["url"], "https://memo.example/")
+        manifest = json.loads((output / "site.webmanifest").read_text())
+        self.assertEqual(manifest["name"], schema["name"])
+        self.assertEqual(manifest["short_name"], schema["alternateName"])
+        self.assertIn("Sitemap: https://memo.example/sitemap.xml", (output / "robots.txt").read_text())
+        self.assertIn("<loc>https://memo.example/</loc>", (output / "sitemap.xml").read_text())
+        for brand in ("human-ai", "document"):
+            if brand == "document":
+                build(output, settings=self.settings(), snapshot={})
+                self.assertFalse((output / "sitemap.xml").exists())
+                self.assertNotIn("Sitemap:", (output / "robots.txt").read_text())
+            self.assertEqual((output / "favicon.svg").read_bytes(), (ROOT / "static/branding" / brand / "favicon.svg").read_bytes())
+            for filename, size in (("favicon-48", 48), ("apple-touch-icon", 180), ("icon-192", 192), ("icon-512", 512), ("social", 1200)):
+                png = (output / (filename + ".png")).read_bytes()
+                self.assertEqual(struct.unpack(">II", png[16:24]), (size, 630 if filename == "social" else size))
+        source.write_text('{"brand_icon":"../private"}')
+        with self.assertRaisesRegex(ValueError, "brand_icon"):
+            load_config({}, source)
 
     def test_preview_uses_purpose_and_stays_out_of_search(self):
         settings = self.settings(APP_STAGE="dev", PUBLIC_URL="https://dev.example/", MEMO_PURPOSE="Agree on a park plan.")
         page = (build(self.path / "site", settings=settings, snapshot={}) / "index.html").read_text()
-        self.assertIn('<meta name="description" content="Agree on a park plan.">', page)
+        self.assertIn('<meta name="description" content="Agree on a park plan">', page)
         self.assertIn('<meta name="robots" content="noindex">', page)
         self.assertNotIn('rel="canonical"', page)
 
@@ -113,7 +180,7 @@ class PresentationTests(unittest.TestCase):
         self.assertIn('id="account-label">Alex &amp; team</span>', rendered)
         self.assertNotRegex(rendered, r'id="sign-out"[^>]*\bhidden\b')
         self.assertIn(
-            '<span id="intro-voting-rule">Each account can have one active vote. Withdraw it to vote for another proposal.</span>',
+            '<span id="intro-voting-rule">Each account can have one active vote. Withdraw it to support another principle</span>',
             rendered,
         )
         self.assertRegex(rendered, r'<p\b[^>]*\bid="voting-rule"[^>]*>Each account can have one active vote\.')
@@ -144,7 +211,7 @@ class PresentationTests(unittest.TestCase):
         settings = load_config({"MEMO_DB": str(self.path / "test.sqlite3")}, site_file=site_file)
         page = (build(self.path / "site", settings=settings) / "index.html").read_text()
         self.assertIn('Due <time datetime="2026-12-01">December 1, 2026</time>.', page)
-        self.assertIn("The top 5 proposals by votes will be considered.", page)
+        self.assertIn("The top 5 principles by votes will be considered", page)
         initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
         self.assertEqual(initial["config"]["due_date"], "2026-12-01")
         self.assertEqual(initial["config"]["considered_positions"], 5)
@@ -179,7 +246,7 @@ class PresentationTests(unittest.TestCase):
             self.assertIn(html.escape(item["title"]), page)
         self.assertEqual([int(count) for count in re.findall(r'<span class="vote-count\b[^"]*">(\d+)</span>', page)],
                          [item["total_votes"] for item in snapshot["items"]])
-        self.assertNotIn("Loading proposals…", page)
+        self.assertNotIn("Loading principles…", page)
         initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
         self.assertEqual((initial["view"], initial["limit"], initial["total_items"], initial["has_more"]), ("top", 10, 25, True))
         self.assertEqual([item["id"] for item in initial["items"]], [item["id"] for item in snapshot["items"]])

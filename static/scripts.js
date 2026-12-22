@@ -1,4 +1,3 @@
-import { itemURL, shareTargets, sharingText } from "/share.mjs";
 import { LiveFeed } from "/feed.mjs";
 import { PendingActions } from "/auth.mjs";
 import { bindForm } from "/forms.mjs";
@@ -47,7 +46,7 @@ function icon(name) {
 
 function openModal(selector) {
   if (!window.bootstrap) {
-    toast("The interface could not finish loading. Check your connection and reload.", true);
+    toast("The interface could not finish loading. Check your connection and reload", true);
     return;
   }
   window.bootstrap.Modal.getOrCreateInstance($(selector)).show();
@@ -78,7 +77,7 @@ function syncChatLayout() {
 
 function toggleChat(open) {
   if (open && !desktopChat.matches && !window.bootstrap) {
-    toast("Chat could not finish loading. Check your connection and reload.", true);
+    toast("Chat could not finish loading. Check your connection and reload", true);
     return;
   }
   state.chatOpen = open;
@@ -87,6 +86,10 @@ function toggleChat(open) {
     if (open) { chatBottom(); $("#chat-heading").focus({ preventScroll: true }); }
     else $("#open-chat").focus({ preventScroll: true });
   }
+}
+
+function sentence(message) {
+  return /[.!?…]$/.test(message) ? message : message + ".";
 }
 
 function toast(message, error = false) {
@@ -100,10 +103,75 @@ function toast(message, error = false) {
   else { notice.classList.add("show"); toastTimer = setTimeout(() => { notice.hidden = true; }, 5500); }
 }
 
+const analyticsChoice = $("#analytics-choice");
+try { analyticsChoice.checked = localStorage.getItem("memo-analytics") === "yes"; } catch {}
+analyticsChoice.disabled = false;
+analyticsChoice.addEventListener("change", () => {
+  try { localStorage.setItem("memo-analytics", analyticsChoice.checked ? "yes" : "no"); }
+  catch { toast("This choice applies to this page only"); }
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === "memo-analytics" || event.key === null) analyticsChoice.checked = event.newValue === "yes";
+});
+
+const measurementId = $("#google-analytics")?.dataset.id;
+if (measurementId) {
+  const choice = $("#google-analytics-choice");
+  const key = "memo-google-analytics";
+  let started = false;
+  function gtag() { window.dataLayer.push(arguments); }
+
+  function applyConsent(allow) {
+    choice.checked = allow;
+    window["ga-disable-" + measurementId] = !allow;
+    if (started) {
+      gtag("consent", "update", { analytics_storage: allow ? "granted" : "denied" });
+      return;
+    }
+    if (!allow) return;
+    started = true;
+    window.dataLayer = window.dataLayer || [];
+    gtag("consent", "default", {
+      analytics_storage: "granted", ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied",
+    });
+    gtag("js", new Date());
+    gtag("config", measurementId, {
+      page_location: location.origin + location.pathname,
+      page_referrer: document.referrer.split(/[?#]/)[0],
+      allow_google_signals: false,
+      allow_ad_personalization_signals: false,
+    });
+    const tag = document.createElement("script");
+    tag.async = true;
+    tag.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(measurementId);
+    document.head.append(tag);
+  }
+
+  let saved;
+  try { saved = localStorage.getItem(key); } catch {}
+  applyConsent(saved === "yes");
+  choice.disabled = false;
+  choice.addEventListener("change", () => {
+    try { localStorage.setItem(key, choice.checked ? "yes" : "no"); }
+    catch { toast("This choice applies to this page only"); }
+    applyConsent(choice.checked);
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === key || event.key === null) applyConsent(event.newValue === "yes");
+  });
+}
+
+function showPrivacy() {
+  if (location.hash === "#privacy") $("#privacy").open = true;
+}
+showPrivacy();
+window.addEventListener("hashchange", showPrivacy);
+
 function recordUiEvent(event, fields = {}) {
+  if (!analyticsChoice.checked) return;
   void fetch("/api/ui-events", {
-    method: "POST", keepalive: true, credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-Memo-Request": "1" },
+    method: "POST", keepalive: true, credentials: "omit",
+    headers: { "Content-Type": "application/json", "X-Memo-Request": "1", "X-Memo-Analytics": "1" },
     body: JSON.stringify({ event, ...fields }),
   }).catch(() => {});
 }
@@ -123,7 +191,7 @@ async function api(path, method = "GET", body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await response.json();
-    if (!response.ok) { const error = new Error(data.error || "The request could not be completed."); error.status = response.status; throw error; }
+    if (!response.ok) { const error = new Error(data.error || "The request could not be completed"); error.status = response.status; throw error; }
     return data;
   } finally {
     clearTimeout(timeout);
@@ -151,10 +219,10 @@ function renderLoadState() {
   const button = $("#load-more");
   button.hidden = !snapshot?.has_more;
   button.disabled = feed.pending;
-  $("#load-more-label").textContent = feed.loadingMore ? "Loading…" : feed.loadError ? "Retry loading proposals" : "Load more proposals";
-  let text = feed.pending && !snapshot ? "Loading proposals…" : snapshot?.total_items ? `Showing ${snapshot.items.length} of ${snapshot.total_items} proposals` : "";
+  $("#load-more-label").textContent = feed.loadingMore ? "Loading…" : feed.loadError ? "Retry loading principles" : "Load more principles";
+  let text = feed.pending && !snapshot ? "Loading principles…" : snapshot?.total_items ? `Showing ${snapshot.items.length} of ${snapshot.total_items} ${snapshot.total_items === 1 ? "principle" : "principles"}` : "";
   if (feed.loadingMore) text += " · Loading more…";
-  else if (feed.loadError) text += " · Could not load more. Please retry.";
+  else if (feed.loadError) text += " · Could not load more. Please retry";
   else if (snapshot?.total_items && !snapshot.has_more) text += " · All loaded";
   if (status.textContent !== text) status.textContent = text;
 }
@@ -179,7 +247,7 @@ async function refresh(more = false) {
     connectionStatus(navigator.onLine ? "Reconnecting" : "Offline", true);
     if (!feed.snapshot) {
       delete $("#items").dataset.signature;
-      $("#items").replaceChildren(node("p", "empty-state border rounded text-center text-body-secondary mb-0", `${error.message} Retrying automatically…`));
+      $("#items").replaceChildren(node("p", "empty-state border rounded text-center text-body-secondary mb-0", `${sentence(error.message)} Retrying automatically…`));
       $("#items").setAttribute("aria-busy", "false");
     }
   } finally { renderLoadState(); }
@@ -239,11 +307,16 @@ function renderItem(item, rank, shared, background) {
   share.type = "button";
   meta.append(share);
   const counts = node("div", "vote-breakdown d-flex flex-wrap text-body-secondary lh-base");
+  if (state.view === "common" && !shared) {
+    const groups = state.snapshot.stats.by_kind;
+    const share = (kind) => number.format(100 * item[kind + "_votes"] / groups[kind].voters) + "%";
+    counts.append(node("span", "fw-semibold text-body", `Humans ${share("human")} · AI agents ${share("agent")}`));
+  }
   const voteType = state.ranking === "all" ? "" : `${state.ranking} `;
   counts.append(node("strong", "text-body fw-semibold", `${number.format(score)} ${voteType}${score === 1 ? "vote" : "votes"}`));
   if (state.ranking === "all") {
-    const declaredCounts = node("span", "small text-secondary", `${number.format(item.human_votes)} human · ${number.format(item.agent_votes)} agent`);
-    declaredCounts.title = "Based on the participant type selected at registration; self-declared.";
+    const declaredCounts = node("span", "small text-body-secondary", `${number.format(item.human_votes)} human · ${number.format(item.agent_votes)} agent`);
+    declaredCounts.title = "Based on the participant type selected at registration; self-declared";
     counts.append(declaredCounts);
   }
   content.append(summary);
@@ -257,7 +330,7 @@ function renderItem(item, rank, shared, background) {
   vote.type = "button";
   vote.classList.toggle("active", Boolean(item.supported));
   vote.setAttribute("aria-pressed", String(Boolean(item.supported)));
-  vote.setAttribute("aria-label", `${item.supported ? "Withdraw support for" : "Support"}: ${item.title}. ${score} ${state.ranking} votes.`);
+  vote.setAttribute("aria-label", `${item.supported ? "Withdraw support for" : "Support"}: ${sentence(item.title)} ${score} ${state.ranking} votes`);
   vote.append(icon(item.supported ? "check-lg" : "chevron-up"), node("span", "vote-count fw-bold lh-1", number.format(score)), node("span", "vote-caption fw-semibold", item.supported ? "Voted" : "Vote"));
   const rankLabel = node("span", `item-rank text-nowrap ${leading ? "text-body" : "text-body-secondary"}`, shared ? "↗" : `#${rank}`);
   article.append(rankLabel, content, vote);
@@ -277,7 +350,7 @@ function wireItemActions(article, item) {
       if (!await participate(`/api/items/${item.id}/vote`, "PUT", { supported: !item.supported }, item.title)) return;
       await refresh();
       if (!item.supported) openShare(item, "vote");
-      else toast("Your support was withdrawn.");
+      else toast("Your support was withdrawn");
     } catch (error) { toast(error.message, true); }
     finally { vote.disabled = false; }
   });
@@ -285,7 +358,8 @@ function wireItemActions(article, item) {
 
 function itemFields(item) {
   return [item.id, item.title, item.details, item.author, item.author_kind, item.author_website || "",
-    item.total_votes, item.human_votes, item.agent_votes, item.supported, item.created_at];
+    item.total_votes, item.human_votes, item.agent_votes, item.supported, item.created_at,
+    ...(state.view === "common" ? ["human", "agent"].map(kind => state.snapshot.stats.by_kind[kind].voters) : [])];
 }
 
 function reconcileItems(container, items, shared = false) {
@@ -321,9 +395,11 @@ function reconcileItems(container, items, shared = false) {
   const retained = new Set(cards);
   for (const child of [...container.children]) if (!retained.has(child)) child.remove();
   if (!cards.length) {
-    const message = feed.search ? "No matching proposals." : feed.authorKind === "all"
-      ? "Every agreement starts with an idea. Be the first to propose a commitment."
-      : `No proposals from ${feed.authorKind}s yet.`;
+    const message = feed.search ? "No matching principles" : state.view === "common"
+      ? "Principles appear here once at least one human and one AI agent support them"
+      : feed.authorKind === "all"
+      ? "What would help humans and AI live well together? Propose the first principle"
+      : `No principles from ${feed.authorKind === "agent" ? "AI agents" : "humans"} yet`;
     const empty = node("p", "empty-state border rounded text-center text-body-secondary mb-0", message);
     if (feed.search || feed.authorKind !== "all" || feed.ranking !== "all") {
       const clear = node("button", "btn btn-link btn-sm", "Clear filters");
@@ -369,7 +445,7 @@ function renderMessages(messages) {
   const readingTop = reading?.getBoundingClientRect().top;
   // Reuse existing message nodes so screen readers announce only new entries.
   if (!messages.length) {
-    container.replaceChildren(node("p", "chat-empty text-center text-body-secondary", "A good question is a good beginning. Start the conversation."));
+    container.replaceChildren(node("p", "chat-empty text-center text-body-secondary", "What would make you feel safe living alongside AI? Start the conversation"));
   } else {
     container.querySelector(".chat-empty")?.remove();
     const ids = new Set(messages.map((message) => String(message.id)));
@@ -415,6 +491,11 @@ function render(snapshot) {
   $("#stat-votes").textContent = number.format(snapshot.stats.votes);
   $("#stat-voters").textContent = number.format(snapshot.stats.voters);
   $("#stat-proposals").textContent = number.format(snapshot.stats.proposals);
+  for (const kind of ["human", "agent"]) {
+    for (const field of ["votes", "voters", "proposals"]) {
+      setText(`#${kind}-${field}`, number.format(snapshot.stats.by_kind[kind][field]));
+    }
+  }
   updateAccountControls(snapshot.actor);
   setText("#profile-name-label", snapshot.actor?.name || "Sign in");
   $("#google-sign-in").hidden = !snapshot.auth?.google_enabled || !["signin", "register"].includes(state.authMode);
@@ -431,18 +512,24 @@ function render(snapshot) {
   renderMessages(snapshot.messages);
 }
 
-function openShare(item = null, action = "item") {
+async function openShare(item = null, action = "item") {
+  const sharing = await import("/share.mjs").catch(() => null);
+  if (!sharing) {
+    toast("Sharing is unavailable. Reload the page and try again", true);
+    return;
+  }
+  const { itemURL, shareTargets, sharingText } = sharing;
   recordUiEvent("share_opened");
   const url = itemURL(state.snapshot?.config.public_url || location.origin, item?.id);
-  const text = sharingText(item, action);
+  const text = sharingText(item, action, state.snapshot?.config);
   state.share = { title: document.title, text, url };
   $("#share-error").textContent = "";
-  $("#share-dialog-title").textContent = action === "vote" ? "Your vote is in. Pass it on?" : action === "created" ? "Your idea is live. Give it a voice." : "Good ideas travel.";
+  $("#share-dialog-title").textContent = action === "vote" ? "Your vote is in. Pass it on?" : action === "created" ? "Your principle is live. Share it with others" : "Share the memorandum";
   $("#share-preview").textContent = text;
   $("#share-url").value = url;
   $("#local-share-note").textContent = state.snapshot?.config.public_url
-    ? "Sharing opens a draft; you choose whether to post. Some platforms share only the link. Use the device share menu or copy the link for other apps."
-    : "This link points to your local computer. Others need a publicly deployed URL to open it. Share buttons open a draft; you choose whether to post.";
+    ? "Sharing opens a draft; you choose whether to post. Some platforms share only the link. Use the device share menu or copy the link for other apps"
+    : "This link points to your local computer. Others need a publicly deployed URL to open it. Share buttons open a draft; you choose whether to post";
   $("#share-platforms").replaceChildren(...shareTargets(text, url).map(([name, href, iconName]) => {
     const column = node("div", "col");
     const platformIcon = icon(iconName);
@@ -498,7 +585,7 @@ function authMode(mode) {
   $("#auth-resend").hidden = !["confirm", "reset"].includes(mode);
   $("#google-sign-in").hidden = !state.snapshot?.auth?.google_enabled || !["signin", "register"].includes(mode);
   $("#auth-local-note").hidden = !state.snapshot?.auth?.local_email || !["confirm", "reset"].includes(mode);
-  setText("#auth-description", mode === "confirm" || mode === "reset" ? "Enter the code from your email." : mode === "register" ? "Use a password with at least 12 characters. Confirm your email to participate." : pending.peek() ? "Your action will continue automatically after sign-in." : "Read freely. Sign in when you want to participate.");
+  setText("#auth-description", mode === "confirm" || mode === "reset" ? "Enter the code from your email" : mode === "register" ? "Use a password with at least 12 characters. Confirm your email to participate" : pending.peek() ? "Your action will continue automatically after sign-in" : "Read freely. Sign in when you want to participate");
 }
 
 function showSignIn() {
@@ -533,14 +620,14 @@ async function resumeAction() {
       if (action.path.endsWith("/vote")) {
         const id = action.path.split("/")[3];
         if (action.body.supported) openShare({ id, title: action.label }, "vote");
-        else toast("Your support was withdrawn.");
+        else toast("Your support was withdrawn");
       } else {
         if (action.path === "/api/profile") updateAccountControls(state.snapshot?.actor);
-        toast("Saved.");
+        toast("Saved");
       }
     }
   } catch (error) {
-    toast(`${error.message} Your action was not automatically retried.`, true);
+    toast(`${sentence(error.message)} Your action was not automatically retried`, true);
     if (action.path === "/api/items") openModal("#proposal-dialog");
   }
 }
@@ -584,7 +671,7 @@ $("#sign-out").addEventListener("click", async () => {
     pending.take();
     updateAccountControls(null);
     await refresh();
-    toast("Signed out.");
+    toast("Signed out");
   }
   catch (error) { toast(error.message, true); }
 });
@@ -593,7 +680,7 @@ $("#auth-forgot").addEventListener("click", () => authMode("forgot"));
 $("#auth-back").addEventListener("click", () => authMode("signin"));
 $("#auth-dialog").addEventListener("hidden.bs.modal", () => { $("#auth-password").value = ""; });
 $("#auth-resend").addEventListener("click", async () => {
-  try { await api(state.authMode === "reset" ? "/api/auth/password/forgot" : "/api/auth/resend", "POST", { email: $("#auth-email").value }); toast("Check your email for a new code."); }
+  try { await api(state.authMode === "reset" ? "/api/auth/password/forgot" : "/api/auth/resend", "POST", { email: $("#auth-email").value }); toast("Check your email for a new code"); }
   catch (error) { $("#auth-error").textContent = error.message; }
 });
 $("#google-sign-in").addEventListener("click", async () => {
@@ -610,7 +697,7 @@ setupForm("#auth-form", "#auth-error", async () => {
   } else if (state.authMode === "confirm") {
     await api("/api/auth/confirm", "POST", { email, code });
     if (password) { await api("/api/auth/login", "POST", { email, password }); await signedIn(); }
-    else { authMode("signin"); toast("Email confirmed. Sign in to continue."); }
+    else { authMode("signin"); toast("Email confirmed. Sign in to continue"); }
   } else if (state.authMode === "forgot") {
     await api("/api/auth/password/forgot", "POST", { email });
     authMode("reset");
@@ -618,7 +705,7 @@ setupForm("#auth-form", "#auth-error", async () => {
     await api("/api/auth/password/reset", "POST", { email, password, code });
     $("#auth-password").value = "";
     authMode("signin");
-    toast("Password changed. Sign in to continue.");
+    toast("Password changed. Sign in to continue");
   } else {
     try { await api("/api/auth/login", "POST", { email, password }); }
     catch (error) { if (error.status === 403 && error.message.includes("Confirm your email")) { authMode("confirm"); return; } throw error; }
@@ -645,7 +732,50 @@ $("#chat-drawer").addEventListener("hidden.bs.offcanvas", () => {
   }
 });
 desktopChat.addEventListener("change", syncChatLayout);
-$("#open-statistics").addEventListener("click", () => { recordUiEvent("statistics_opened"); openModal("#statistics-dialog"); });
+let activityRows = [];
+let activityRequest = 0;
+async function loadActivity() {
+  const request = ++activityRequest;
+  const period = $("#activity-period").value;
+  const table = $("#activity-table");
+  table.hidden = true;
+  $("#activity-download").disabled = true;
+  setText("#activity-status", "Loading activity…");
+  try {
+    const data = await api(`/api/activity?period=${period}`);
+    if (request !== activityRequest) return;
+    activityRows = data.rows;
+    const body = table.querySelector("tbody");
+    body.replaceChildren();
+    for (const row of activityRows.slice(0, 5)) {
+      const tr = body.insertRow();
+      tr.append(node("th", "text-start text-nowrap", row.period));
+      for (const field of ["proposal_created", "vote_added", "vote_withdrawn"]) {
+        tr.insertCell().textContent = number.format(row["human_" + field] + row["agent_" + field]);
+      }
+    }
+    table.hidden = !activityRows.length;
+    $("#activity-download").disabled = table.hidden;
+    setText("#activity-status", table.hidden ? "No activity recorded yet" : activityRows.length > 5 ? "Showing the five latest periods" : "");
+  } catch {
+    if (request === activityRequest) setText("#activity-status", "Activity is unavailable. Reopen statistics to retry");
+  }
+}
+$("#activity-period").addEventListener("change", loadActivity);
+$("#activity-download").addEventListener("click", () => {
+  const fields = ["period", "human_proposal_created", "agent_proposal_created", "human_vote_added", "agent_vote_added", "human_vote_withdrawn", "agent_vote_withdrawn"];
+  const lines = [fields.join(","), ...activityRows.map(row => fields.map(key => row[key]).join(","))];
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  link.download = `participation-${$("#activity-period").value}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+$("#open-statistics").addEventListener("click", () => {
+  recordUiEvent("statistics_opened");
+  openModal("#statistics-dialog");
+  void loadActivity();
+});
 $("#open-about").addEventListener("click", (event) => { event.preventDefault(); openModal("#about-dialog"); });
 $("#open-api").addEventListener("click", () => {
   recordUiEvent("api_docs_opened");
@@ -693,7 +823,10 @@ $("#proposal-search").addEventListener("input", () => {
 });
 function selectProposals() {
   clearTimeout(searchTimer);
-  state.ranking = $('input[name="ranking"]:checked').value;
+  const common = state.view === "common";
+  $("#votes-label").closest(".filter-group").hidden = common;
+  $("#common-explanation").hidden = !common;
+  state.ranking = common ? "all" : $('input[name="ranking"]:checked').value;
   feed.select(state.ranking, state.view, $('input[name="author-kind"]:checked').value, $("#proposal-search").value.trim());
   const count = [state.ranking, feed.authorKind].filter((kind) => kind !== "all").length + (feed.search ? 1 : 0);
   $("#filter-count").hidden = !count;
@@ -745,16 +878,16 @@ $("#copy-link").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText($("#share-url").value);
     recordUiEvent("link_copied");
-    toast("Link copied. Paste it into any app.");
+    toast("Link copied. Paste it into any app");
   } catch {
     $("#share-url").select();
-    $("#share-error").textContent = "Select the link above and copy it with your keyboard or device menu.";
+    $("#share-error").textContent = "Select the link above and copy it with your keyboard or device menu";
   }
 });
 $("#native-share").addEventListener("click", async () => {
   recordUiEvent("share_clicked", { platform: "native" });
   try { await navigator.share(state.share); }
-  catch (error) { if (error.name !== "AbortError") $("#share-error").textContent = "Device sharing is unavailable. Choose a platform or copy the link instead."; }
+  catch (error) { if (error.name !== "AbortError") $("#share-error").textContent = "Device sharing is unavailable. Choose a platform or copy the link instead"; }
 });
 
 function hydrateInitialResults() {
@@ -793,7 +926,7 @@ async function start() {
     const successful = location.hash === "#auth=success";
     history.replaceState(null, "", "/" + (pending.peek()?.hash || ""));
     if (successful && state.snapshot?.actor) await resumeAction();
-    else { showSignIn(); $("#auth-error").textContent = "Sign-in was not completed. Please try again."; }
+    else { showSignIn(); $("#auth-error").textContent = "Sign-in was not completed. Please try again"; }
   } else if (state.snapshot?.actor && pending.peek()) await resumeAction();
   if ("IntersectionObserver" in window) {
     const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) loadNearBottom(); }, { rootMargin: "320px 0px" });

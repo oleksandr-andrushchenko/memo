@@ -8,7 +8,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "shared"))
 
 from app_config import create_store, load_config
-from memo.presentation import render_html
+from memo.assets import ASSETS, brand_assets
+from memo.presentation import generated_assets, render_html
 
 
 def build(output=None, *, store=None, snapshot=None, settings=None):
@@ -25,8 +26,15 @@ def build(output=None, *, store=None, snapshot=None, settings=None):
     if "app_stage" in settings:
         site = {**site, "mode": settings["app_stage"]}
     (output / "index.html").write_text(render_html(template, site, snapshot))
-    for filename in ("styles.css", "scripts.js", "share.mjs", "feed.mjs", "auth.mjs", "forms.mjs", "favicon.svg"):
-        shutil.copy2(ROOT / "static" / filename, output / filename)
+    generated = generated_assets(site)
+    if "/sitemap.xml" not in generated:
+        (output / "sitemap.xml").unlink(missing_ok=True)
+    for path, (body, _) in generated.items():
+        (output / path.lstrip("/")).write_bytes(body)
+    for path, (source, _) in {**ASSETS, **brand_assets(site)}.items():
+        target = output / path.lstrip("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / source, target)
     return output
 
 

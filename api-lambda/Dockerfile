@@ -6,5 +6,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY shared /app/shared
 COPY api-lambda /app/api-lambda
 COPY web-lambda/index.html /app/web-lambda/index.html
-COPY static/styles.css static/scripts.js static/share.mjs static/feed.mjs static/auth.mjs static/forms.mjs static/favicon.svg /app/static/
+COPY static/vendor /app/static/vendor/
+COPY static/branding /app/static/branding/
+COPY static/styles.css static/scripts.js static/share.mjs static/feed.mjs static/auth.mjs static/forms.mjs /app/static/
 CMD ["python3", "-m", "memo.server", "--host", "0.0.0.0", "--port", "5000"]

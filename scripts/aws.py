@@ -7,14 +7,18 @@ settings never inherit local .env values. This module does nothing on import.
 import argparse
 import json
 import re
-import shlex
+import shutil
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from production_config import bootstrap_values, cloud_values, write_bootstrap
+from production_config import (
+    CONFIG_KEYS, LOCAL_KEYS, SECRET_KEYS, aws_json, bootstrap_values, cloud_values, read_env,
+    validate_settings, write_bootstrap,
+)
 
 
 def fetch_initial_snapshot(site_url):
@@ -37,23 +41,33 @@ def fetch_initial_snapshot(site_url):
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def read_env(path):
-    settings = {}
-    for number, raw in enumerate(Path(path).read_text().splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, separator, value = line.partition("=")
-        if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
-            raise ValueError(f"Invalid environment assignment at line {number}")
-        value = value.strip()
-        if value.startswith(("'", '"')):
-            parts = shlex.split(value)
-            if len(parts) != 1:
-                raise ValueError(f"Invalid quoted value at line {number}")
-            value = parts[0]
-        settings[key] = value
-    return settings
+def check_settings(path):
+    values = bootstrap_values(path)
+    if values.get("PROD_CONFIG_PREFIX"):
+        if set(values) - LOCAL_KEYS:
+            raise ValueError("Cloud mode requires a bootstrap-only .env.prod")
+        settings, _ = cloud_values(values)
+        return {**values, **settings}
+    if "PROD_SECRETS_PREFIX" in values:
+        raise ValueError("Missing production configuration prefix")
+    if set(values) - LOCAL_KEYS - CONFIG_KEYS - SECRET_KEYS:
+        raise ValueError("Review unknown migration settings")
+    validate_settings(values, values)
+    return values
+
+
+def check_aws(values, expected_account=None):
+    if not shutil.which("aws"):
+        raise ValueError("Install the AWS CLI before deploying")
+    account = aws_json(values, "sts", "get-caller-identity").get("Account", "")
+    if not re.fullmatch(r"[0-9]{12}", account) or (expected_account and account != expected_account):
+        raise ValueError("Unexpected AWS account")
+    zone = aws_json(values, "route53", "get-hosted-zone", "--id", values["HOSTED_ZONE_ID"])["HostedZone"]
+    domain = values["DOMAIN_NAME"].lower().rstrip(".")
+    suffix = zone["Name"].lower().rstrip(".")
+    if zone["Config"]["PrivateZone"] or not suffix or not domain or not ("." + domain).endswith("." + suffix):
+        raise ValueError("The public hosted zone must cover DOMAIN_NAME")
+    print(f"Verified AWS account {account} and public hosted zone")
 
 
 def validate_invalidation_paths(paths):
@@ -72,16 +86,8 @@ class Deployment:
         self.path = Path(env_file).resolve()
         self.settings = read_env(self.path)
         if "PROD_CONFIG_PREFIX" in self.settings or "PROD_SECRETS_PREFIX" in self.settings:
-            bootstrap = bootstrap_values(self.path)
-            if not bootstrap.get("PROD_CONFIG_PREFIX"):
-                raise ValueError("Production configuration prefixes must be nonempty")
-            from production_config import LOCAL_KEYS
-            if set(bootstrap) - LOCAL_KEYS:
-                raise ValueError("Cloud mode requires a bootstrap-only .env.prod")
-            config, _ = cloud_values(bootstrap)
-            self.settings = {**config, **bootstrap}
+            self.settings = check_settings(self.path)
         else:
-            from production_config import SECRET_KEYS
             if not dry_run or set(self.settings) & SECRET_KEYS:
                 raise ValueError("Migrate production configuration to SSM before deploying")
         self.dry_run = dry_run
@@ -99,8 +105,14 @@ class Deployment:
         if self.dry_run:
             print(json.dumps(command))
             return "dry-run-value"
-        result = subprocess.run(command, check=True, text=True, capture_output=capture)
-        return result.stdout.strip() if capture else ""
+        result = subprocess.run(command, text=True, capture_output=True)
+        if result.returncode:
+            raise ValueError(f"AWS {arguments[0]} {arguments[1]} failed. Check login, permissions and stack status")
+        if capture:
+            return result.stdout.strip()
+        if arguments[1] == "describe-stack-events":
+            print(result.stdout.strip())
+        return ""
 
     def output(self, stack, key, region=None):
         value = self.run(["cloudformation", "describe-stacks", "--stack-name", stack, "--query", f"Stacks[0].Outputs[?OutputKey=='{key}'].OutputValue | [0]", "--output", "text"], region=region, capture=True)
@@ -119,11 +131,9 @@ class Deployment:
 
     def execute(self, action):
         settings = self.settings
-        if action == "login":
-            return self.run(["login"])
         if action.startswith("get-"):
             suffix = {"get-cert": "-cert", "get-code": "-code", "get-infra": ""}[action]
-            return self.run(["cloudformation", "describe-stack-events", "--stack-name", self.stack + suffix, "--query", "StackEvents[:12].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]", "--output", "table"], region="us-east-1" if action == "get-cert" else None)
+            return self.run(["cloudformation", "describe-stack-events", "--stack-name", self.stack + suffix, "--query", "StackEvents[:12].[Timestamp,LogicalResourceId,ResourceStatus]", "--output", "table"], region="us-east-1" if action == "get-cert" else None)
         if action == "deploy-code":
             return self.deploy("cf-code.yml", self.stack + "-code")
         if action == "deploy-cert":
@@ -151,14 +161,18 @@ class Deployment:
             return self.deploy("cf.yml", self.stack, [f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", f"DomainName={settings['DOMAIN_NAME']}", f"HostedZoneId={settings['HOSTED_ZONE_ID']}", f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
         if action == "upload-site":
             bucket = self.output(self.stack, "SiteBucketName")
-            if not self.dry_run:
-                from generate_site_build import build
-                snapshot = fetch_initial_snapshot(self.output(self.stack, "SiteURL"))
-                build(ROOT / ".site-build", snapshot=snapshot, settings={"site": snapshot["config"]})
-            self.run(["s3", "sync", str(ROOT / ".site-build"), f"s3://{bucket}", "--cache-control", "public,max-age=300"])
-            for filename in ("share.mjs", "feed.mjs", "auth.mjs", "forms.mjs"):
-                self.run(["s3", "cp", str(ROOT / ".site-build" / filename), f"s3://{bucket}/{filename}", "--content-type", "text/javascript", "--cache-control", "public,max-age=300"])
-            return self.run(["s3", "cp", str(ROOT / ".site-build/index.html"), f"s3://{bucket}/index.html", "--content-type", "text/html; charset=utf-8", "--cache-control", "no-cache"])
+            # Never sync a reused directory. A local preview can contain stale files.
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                if not self.dry_run:
+                    from generate_site_build import build
+                    snapshot = fetch_initial_snapshot(self.output(self.stack, "SiteURL"))
+                    build(output, snapshot=snapshot, settings={"site": snapshot["config"]})
+                self.run(["s3", "sync", str(output), f"s3://{bucket}", "--exclude", "index.html", "--exclude", "*.mjs", "--exclude", "site.webmanifest", "--cache-control", "public,max-age=300"])
+                self.run(["s3", "cp", str(output / "site.webmanifest"), f"s3://{bucket}/site.webmanifest", "--content-type", "application/manifest+json", "--cache-control", "public,max-age=300"])
+                for module in sorted(output.glob("*.mjs")):
+                    self.run(["s3", "cp", str(module), f"s3://{bucket}/{module.name}", "--content-type", "text/javascript", "--cache-control", "public,max-age=300"])
+                return self.run(["s3", "cp", str(output / "index.html"), f"s3://{bucket}/index.html", "--content-type", "text/html; charset=utf-8", "--cache-control", "no-cache"])
         if action == "invalidate":
             validate_invalidation_paths(self.invalidation_paths)
             distribution = self.output(self.stack, "DistributionId")
@@ -171,9 +185,21 @@ def main():
     parser.add_argument("--env-file", default=".env.prod")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--paths", nargs="+", default=[], help="Exact changed-file paths; wildcards are not allowed")
-    parser.add_argument("action", choices=("login", "deploy-cert", "get-cert", "deploy-code", "get-code", "upload-code", "deploy-infra", "get-infra", "upload-site", "invalidate"))
+    parser.add_argument("--expected-account")
+    parser.add_argument("action", choices=("check-config", "check-aws", "login", "deploy-cert", "get-cert", "deploy-code", "get-code", "upload-code", "deploy-infra", "get-infra", "upload-site", "invalidate"))
     args = parser.parse_args()
     try:
+        if args.dry_run and args.action in ("check-aws", "login"):
+            raise ValueError("This operation requires AWS access")
+        if args.action in ("check-config", "check-aws"):
+            values = check_settings(args.env_file)
+            if args.action == "check-aws":
+                check_aws(values, args.expected_account)
+            elif not values.get("PROD_CONFIG_PREFIX"):
+                print("Migration input validated. Apply SSM migration before deployment")
+            else:
+                print("Production SSM configuration validated")
+            return
         # Login must work before cloud-mode configuration can be read.
         if args.action == "login":
             identity = bootstrap_values(args.env_file)
@@ -183,8 +209,8 @@ def main():
         deployment = Deployment(args.env_file, args.dry_run)
         deployment.invalidation_paths = args.paths
         deployment.execute(args.action)
-    except (ValueError, FileNotFoundError) as error:
-        parser.exit(1, f"{error}\n")
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
+        parser.exit(1, f"Production operation failed ({type(error).__name__}). Check configuration, AWS login and permissions\n")
 
 
 if __name__ == "__main__":

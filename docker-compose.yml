@@ -12,13 +12,13 @@ services:
         condition: service_healthy
     volumes:
       - ./web-lambda/index.html:/usr/share/nginx/html/index.html:ro
+      - ./static/vendor:/usr/share/nginx/html/vendor:ro
       - ./static/styles.css:/usr/share/nginx/html/styles.css:ro
       - ./static/scripts.js:/usr/share/nginx/html/scripts.js:ro
       - ./static/share.mjs:/usr/share/nginx/html/share.mjs:ro
       - ./static/feed.mjs:/usr/share/nginx/html/feed.mjs:ro
       - ./static/auth.mjs:/usr/share/nginx/html/auth.mjs:ro
       - ./static/forms.mjs:/usr/share/nginx/html/forms.mjs:ro
-      - ./static/favicon.svg:/usr/share/nginx/html/favicon.svg:ro
 
   api-lambda:
     build:
@@ -53,6 +53,7 @@ services:
       retries: 30
     volumes:
       - ./shared:/app/shared:ro
+      - ./static/branding:/app/static/branding:ro
       - ./api-lambda:/app/api-lambda:ro
       - ./web-lambda/index.html:/app/web-lambda/index.html:ro
       - ./.emails:/app/.emails

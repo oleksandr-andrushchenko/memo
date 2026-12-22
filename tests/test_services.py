@@ -30,16 +30,63 @@ class ServiceTests(unittest.TestCase):
             self.assertCountEqual(pool.map(cast, ids), [200, 409])
         items = [item for item in store.snapshot(actor)["items"] if item["id"] in ids]
         self.assertEqual([item["human_votes"] for item in items], [1, 0])
+        self.assertEqual(sorted(len(store.history(item)) for item in ids), [1, 2])
+        self.assertEqual(len(store.query("ACTOR#" + actor, prefix="VOTE#")), 1)
+
+    def test_common_ground_filters_rank_keys_before_paging(self):
+        from app_config import create_store
+        store = create_store()
+        human = store.create_actor("human")[0]["id"]
+        agent = store.create_actor("agent")[0]["id"]
+        marker = uuid.uuid4().hex
+        first = store.create_item(human, f"First {marker}")
+        second = store.create_item(agent, f"Second {marker}")
+        store.vote(human, first, True)
+        store.vote(agent, second, True)
+        self.assertEqual(store.snapshot(view="common", search=marker)["total_items"], 0)
+        store.vote(agent, first, True)
+        self.assertEqual(store.snapshot(view="common", search=marker)["items"][0]["id"], first)
+
+    def test_concurrent_voter_transitions_and_search(self):
+        from app_config import create_store
+        store = create_store()
+        actor = store.create_actor("agent")[0]["id"]
+        marker = uuid.uuid4().hex
+        ids = [store.create_item(actor, f"Concurrent {marker} {n}") for n in range(2)]
+        initial = store.snapshot()["stats"]["agent"]
+        for supported in (True, False):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                list(pool.map(lambda item: store.vote(actor, item, supported), ids))
+            page = store.snapshot(actor, search=marker, limit=1)
+            self.assertEqual(page["total_items"], 2)
+            self.assertEqual(page["items"][0]["supported"], int(supported))
+            self.assertEqual(page["stats"]["agent"]["voters"], initial["voters"] + int(supported))
+            self.assertEqual(page["stats"]["agent"]["votes"], initial["votes"] + 2 * int(supported))
+            self.assertEqual(len(store.query("ACTOR#" + actor, prefix="VOTE#")), 2 * int(supported))
+            for item in ids:
+                history = store.history(item)
+                self.assertEqual(history[-1]["after"]["agent"], int(supported))
+                self.assertEqual(len(history), 2 if supported else 3)
+            self.assertTrue(store.rebuild_totals())
 
     def test_web_proxy_and_two_accounts_with_api_access(self):
         web = os.environ["WEB_TEST_BASE_URL"]
         api = os.environ["API_TEST_BASE_URL"]
         with urllib.request.urlopen(web, timeout=10) as response:
             self.assertIn(b"Memo", response.read())
+        for path, mime in (("/social.png", "image/png"), ("/favicon.svg", "image/svg+xml"),
+                           ("/site.webmanifest", "application/manifest+json"), ("/robots.txt", "text/plain")):
+            with urllib.request.urlopen(web + path, timeout=10) as response:
+                self.assertEqual(response.headers.get_content_type(), mime)
+                self.assertTrue(response.read())
         with urllib.request.urlopen(web + "/scripts.js", timeout=10) as response:
             self.assertIn(b"sharingText", response.read())
         with urllib.request.urlopen(web + "/share.mjs", timeout=10) as response:
             self.assertIn(response.headers.get_content_type(), ("text/javascript", "application/javascript"))
+
+        with urllib.request.urlopen(web + "/vendor/icons.woff2", timeout=10) as response:
+            self.assertEqual(response.headers.get_content_type(), "font/woff2")
+            self.assertTrue(response.read().startswith(b"wOF2"))
 
         def browser():
             return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -77,6 +124,13 @@ class ServiceTests(unittest.TestCase):
         request(second, f"/api/items/{item}/vote", "PUT", {"supported": True})
         request(first, f"/api/items/{item}/vote", "PUT", {"supported": False})
         request(first, "/api/messages", "POST", {"text": "A message through the web proxy."})
+        history = store.history(item)
+        self.assertEqual([row["action"] for row in history],
+                         ["proposal_created", "vote_added", "vote_added", "vote_withdrawn"])
+        activity = request(browser(), "/api/activity?period=month")
+        self.assertEqual(activity["period"], "month")
+        self.assertTrue(activity["rows"])
+        self.assertNotIn(first_actor["id"], str(activity))
 
         # API and browser credentials resolve to the same account, not an agent type.
         headers = {"Authorization": f"Bearer {second_login['access_token']}"}

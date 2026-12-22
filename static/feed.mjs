@@ -30,30 +30,36 @@ export class LiveFeed {
     return true;
   }
 
-  async refresh() {
+  async refresh(more = false) {
     const request = ++this.serial;
     const { ranking, view, limit, authorKind } = this;
     this.pending = true;
     try {
-      // Bound individual responses while allowing browsing beyond 1000 proposals.
-      const pages = [];
-      for (let offset = 0; offset < limit; offset += 1000) {
-        pages.push(this.fetchSnapshot({ ranking, view, author_kind: authorKind, ...(this.search && { q: this.search }), offset, limit: Math.min(1000, limit - offset) }));
-      }
-      const snapshots = await Promise.all(pages);
-      if (request !== this.serial) return null;
-      if (snapshots.some((page, index) => page.ranking !== ranking || (page.author_kind ?? "all") !== authorKind
-          || page.limit !== Math.min(1000, limit - index * 1000))) {
-        throw new Error("The API needs updating. Restart the application and reload this page.");
+      // Append only the next ranked page on scroll. Polls still rebuild the live window.
+      const append = more && this.snapshot?.next_cursor;
+      const snapshots = append ? [this.snapshot] : [];
+      for (let offset = append ? this.snapshot.items.length : 0; offset < limit; offset += 1000) {
+        const size = Math.min(1000, limit - offset);
+        const cursor = snapshots.at(-1)?.next_cursor;
+        const page = await this.fetchSnapshot({ ranking, view, author_kind: authorKind,
+          ...(this.search && { q: this.search }), ...(cursor ? { cursor } : { offset }), limit: size });
+        if (request !== this.serial) return null;
+        if (page.ranking !== ranking || (page.author_kind ?? "all") !== authorKind || page.limit !== size) {
+          throw new Error("The API needs updating. Restart the application and reload this page");
+        }
+        snapshots.push(page);
+        if (!page.has_more) break;
       }
       const unique = new Map();
       for (const page of snapshots) for (const item of page.items) if (!unique.has(item.id)) unique.set(item.id, item);
       const items = [...unique.values()];
       const score = ranking === "all" ? "total_votes" : `${ranking}_votes`;
-      items.sort((a, b) => view === "newest"
-        ? b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)
+      // Common ground uses the server's cross-group percentages, not raw votes.
+      if (view !== "common") items.sort((a, b) => view === "newest"
+        ? b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)
         : b[score] - a[score] || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-      this.snapshot = { ...snapshots[0], items, has_more: items.length < snapshots[0].total_items };
+      const latest = snapshots.at(-1);
+      this.snapshot = { ...latest, offset: 0, limit, items, has_more: latest.has_more };
       this.loadingMore = false;
       this.pending = false;
       return this.snapshot;
@@ -74,6 +80,6 @@ export class LiveFeed {
     this.limit += this.pageSize;
     this.loadingMore = true;
     this.loadError = null;
-    return this.refresh();
+    return this.refresh(true);
   }
 }

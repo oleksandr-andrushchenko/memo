@@ -143,7 +143,21 @@ main()
   const page = await cdp.page(url, undefined, `
     const originalFetch = window.fetch.bind(window);
     window.__requestedViews = [];
+    window.__usedCursor = false;
     window.__uiEvents = [];
+    // Simulate production markup before the deferred module runs. Never fetch the tag.
+    window.__tags = [];
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState !== 'interactive') return;
+      const analytics = document.querySelector('#google-analytics');
+      analytics.dataset.id = 'G-123456ABCD';
+      analytics.hidden = false;
+      const append = document.head.append.bind(document.head);
+      document.head.append = node => {
+        if (node.src?.startsWith('https://www.googletagmanager.com/')) window.__tags.push(node.src);
+        else append(node);
+      };
+    });
     window.__writeIndicators = [];
     let held = false;
     const gate = new Promise(resolve => { window.__releaseResults = resolve; });
@@ -154,7 +168,10 @@ main()
       } else if (args[1]?.method === 'POST' || args[1]?.method === 'PUT') {
         window.__writeIndicators.push(document.querySelector('#request-spinner').checkVisibility());
       }
-      if (requestURL.pathname === '/api/state') window.__requestedViews.push(requestURL.searchParams.get('view'));
+      if (requestURL.pathname === '/api/state') {
+        window.__requestedViews.push(requestURL.searchParams.get('view'));
+        if (requestURL.searchParams.has('cursor')) window.__usedCursor = true;
+      }
       if (!held && new URL(args[0], location.href).pathname === '/api/state') {
         held = true;
         await gate;
@@ -197,6 +214,18 @@ main()
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, page);
     assert.equal(await cdp.evaluate(page, `${target}.matches(':hover') && getComputedStyle(${target}).textDecorationLine === 'none'`), true, `${selector} has no hover underline`);
   }
+  assert.equal(await cdp.evaluate(page, "window.__uiEvents.length === 0 && !document.querySelector('#analytics-choice').checked"), true);
+  await cdp.evaluate(page, "document.querySelector('#analytics-choice').click()");
+  assert.equal(await cdp.evaluate(page, "window.__tags.length"), 0);
+  const toggleGoogle = "document.querySelector('#google-analytics-choice').click()";
+  await cdp.evaluate(page, toggleGoogle);
+  assert.deepEqual(await cdp.evaluate(page, "window.__tags"), ["https://www.googletagmanager.com/gtag/js?id=G-123456ABCD"]);
+  assert.equal(await cdp.evaluate(page, "window.dataLayer.find(entry => entry[0] === 'config')[2].page_location === location.origin + location.pathname"), true);
+  await cdp.evaluate(page, toggleGoogle);
+  assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD']"), true);
+  await cdp.evaluate(page, toggleGoogle);
+  assert.equal(await cdp.evaluate(page, "window.__tags.length"), 1);
+  await cdp.evaluate(page, toggleGoogle);
   const initialVotes = await cdp.evaluate(page, "Number(document.querySelector('#stat-votes').textContent)");
   assert.ok(initialVotes > 0, "initial HTML must contain vote statistics");
   await cdp.evaluate(page, "window.__releaseResults()");
@@ -216,11 +245,18 @@ main()
     assert.ok(Math.abs(intro.after[index].top - before.top) <= 1, "loading results must not shift the introduction vertically");
   });
   await cdp.until(page, "Boolean(window.bootstrap)", "Bootstrap bundle");
+  assert.equal(await cdp.evaluate(page, `(async () => {
+    await document.fonts.ready;
+    const loaded = [...document.fonts].filter(font => font.status === 'loaded').map(font => font.family.replace(/["']/g, ''));
+    return ['Source Sans 3', 'Jost', 'bootstrap-icons'].every(family => loaded.includes(family))
+      && performance.getEntriesByType('resource').every(entry => !entry.name.startsWith('http') || new URL(entry.name).origin === location.origin)
+      && !performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/share.mjs'));
+  })()`), true, "initial dependencies load locally and sharing waits for interaction");
   for (const [button, dialog] of [["open-statistics", "statistics-dialog"], ["open-about", "about-dialog"]]) {
     await cdp.evaluate(page, `document.querySelector('#${button}').click()`);
-    await cdp.until(page, `document.querySelector('#${dialog}').classList.contains('show')`, `open ${dialog} from header`);
+    await cdp.until(page, `document.querySelector('#${dialog}').getAttribute('aria-modal') === 'true'`, `open ${dialog} from header`);
     await cdp.evaluate(page, `document.querySelector('#${dialog} [data-bs-dismiss="modal"]').click()`);
-    await cdp.until(page, `!document.querySelector('#${dialog}').classList.contains('show') && !document.querySelector('.modal-backdrop')`, `close ${dialog}`);
+    await cdp.until(page, `!document.querySelector('#${dialog}').checkVisibility()`, `close ${dialog}`);
   }
   assert.equal(await cdp.evaluate(page, "document.querySelector('#open-chat').getAttribute('aria-expanded')"), "false");
   await cdp.evaluate(page, "document.querySelector('#open-chat').click()");
@@ -228,13 +264,18 @@ main()
   await cdp.evaluate(page, "document.querySelector('#close-chat').click()");
   await cdp.until(page, "document.querySelector('#open-chat').getAttribute('aria-expanded') === 'false' && !document.querySelector('#chat-drawer').classList.contains('show')", "close responsive chat");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#statistics-content').classList.contains('show')"), false);
-  assert.match(await cdp.evaluate(page, "document.querySelector('#memo-title').textContent"), /Memorandum between/);
+  const publicState = await (await fetch(`${url}/api/state`)).json();
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#brand-name').textContent"), publicState.config.project_name);
+  assert.equal(await cdp.evaluate(page, "document.querySelector('.brand img').naturalWidth"), 64);
+  assert.equal(intro.before[0].text, publicState.config.title);
+  assert.equal(intro.before[1].text, publicState.config.purpose);
   assert.equal(await cdp.evaluate(page, "document.querySelector('#stat-votes').textContent"), String(initialVotes));
   assert.equal(await cdp.evaluate(page, "document.querySelector('#connection-status').textContent"), "Live");
   await cdp.evaluate(page, "document.querySelector('#load-sentinel').scrollIntoView({block: 'center'})");
   await cdp.until(page, "document.querySelectorAll('#items .item-card').length >= 20", "automatic proposal loading on scroll");
   await cdp.evaluate(page, "document.querySelector('#load-more').click()");
   await cdp.until(page, "document.querySelectorAll('#items .item-card').length > 20", "proposals beyond both color bands");
+  assert.equal(await cdp.evaluate(page, "window.__usedCursor"), true, "scroll uses ranked continuation");
   const colorBandsMatch = `[...document.querySelectorAll('#items .item-card')].every((card, index) => {
     const expected = index < 10 ? 'bg-primary-subtle' : index < 20 ? 'bg-warning-subtle' : undefined;
     return [...card.classList].find(name => name.startsWith('bg-')) === expected;
@@ -245,7 +286,15 @@ main()
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length >= 20"), true, "live refresh must retain loaded proposals");
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
 
-  assert.deepEqual(await cdp.evaluate(page, "[...document.querySelectorAll('button[data-view]')].map(tab => tab.textContent)"), ["Most popular", "Newest"]);
+  assert.deepEqual(await cdp.evaluate(page, "[...document.querySelectorAll('button[data-view]')].map(tab => tab.textContent)"), ["Most popular", "Newest", "Common ground"]);
+  await cdp.evaluate(page, "document.querySelector('[data-view=common]').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.view === 'common' && document.querySelector('#items .vote-breakdown')?.textContent.includes('%')", "cross-group support shares");
+  const common = await (await fetch(`${url}/api/state?view=common`)).json();
+  const commonIDs = await cdp.evaluate(page, "[...document.querySelectorAll('#items article')].slice(0, 10).map(card => card.id)");
+  assert.deepEqual(commonIDs, common.items.map(item => `item-${item.id}`));
+  assert.ok(common.items.every(item => item.human_votes && item.agent_votes));
+  await cdp.evaluate(page, "document.querySelector('[data-view=top]').click()");
+  await cdp.until(page, "document.querySelector('#items').dataset.view === 'top'", "return to popularity");
   assert.deepEqual(await cdp.evaluate(page, `[...document.querySelectorAll('.intro a')].filter(link => link.checkVisibility()).map(link => [link.textContent, link.href])`),
     [["Star this project on GitHub", "https://github.com/example/memo"], ["Follow the author", "https://example.com/about"]]);
   const toggleFilters = "document.querySelector('#toggle-filters').click()";
@@ -346,7 +395,9 @@ main()
     const controls = [...navigation.querySelector('.navbar-nav').children]
       .filter(control => control.checkVisibility())
       .map(control => control.getBoundingClientRect());
-    return label.clientWidth > 0 && label.clientWidth <= 110 && label.scrollWidth > label.clientWidth &&
+    const brand = navigation.querySelector('#brand-name');
+    return brand.getBoundingClientRect().right < controls[0].left &&
+      label.clientWidth > 0 && label.clientWidth <= 110 && label.scrollWidth > label.clientWidth &&
       getComputedStyle(label).textOverflow === 'ellipsis' &&
       controls.every(control => control.top === controls[0].top && control.right <= right + 1);
   })()`;
@@ -403,6 +454,23 @@ main()
   const statisticsRows = "new Set([...document.querySelectorAll('.stats-strip > .col')].map(column => column.offsetTop)).size";
   await cdp.evaluate(page, "document.querySelector('#open-statistics').click()");
   await cdp.until(page, "document.querySelector('#statistics-dialog').classList.contains('show')", "desktop statistics layout");
+  await cdp.until(page, "!document.querySelector('#activity-download').disabled && document.querySelector('#activity-table tbody tr')", "activity report");
+  await cdp.evaluate(page, "const period = document.querySelector('#activity-period'); period.value = 'month'; period.dispatchEvent(new Event('change'))");
+  await cdp.until(page, "document.querySelector('#activity-table tbody th')?.textContent.length === 7", "monthly activity");
+  const csv = await cdp.evaluate(page, `(async () => {
+    const click = HTMLAnchorElement.prototype.click;
+    const create = URL.createObjectURL;
+    let text;
+    URL.createObjectURL = blob => { text = blob.text(); return create.call(URL, blob); };
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download !== "participation-month.csv" || !this.href.startsWith("blob:")) throw new Error("Invalid CSV link");
+    };
+    try {
+      document.querySelector('#activity-download').click();
+      return await text;
+    } finally { HTMLAnchorElement.prototype.click = click; URL.createObjectURL = create; }
+  })()`);
+  assert.match(csv, /^period,human_proposal_created,agent_proposal_created,human_vote_added,agent_vote_added,human_vote_withdrawn,agent_vote_withdrawn\r\n\d{4}-\d{2}(,\d+){6}/);
   assert.equal(await cdp.evaluate(page, statisticsRows), 1, "statistics occupy one row on desktop");
   await cdp.evaluate(page, "bootstrap.Modal.getInstance(document.querySelector('#statistics-dialog')).hide()");
   await cdp.until(page, "!document.querySelector('.modal-backdrop')", "statistics dialog closed before screenshots");

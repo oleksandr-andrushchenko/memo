@@ -1,9 +1,12 @@
 {
+  "project_name": "Memo",
+  "tagline": "",
   "question": "",
   "title": "Memorandum between A and B",
   "party_a": "Party A",
   "party_b": "Party B",
-  "purpose": "Choose the commitments A and B should include in their agreement.",
+  "purpose": "Choose the commitments A and B should include in their agreement",
+  "google_analytics_id": "",
   "seo_title": "",
   "seo_description": "",
   "voting_instructions": "",
@@ -15,5 +18,8 @@
   "allow_multiple_votes": true,
   "github_url": "",
   "author_url": "",
-  "support_url": "https://buymeacoffee.com/oleksandr.andrushchenko"
+  "support_url": "https://buymeacoffee.com/oleksandr.andrushchenko",
+  "brand_icon": "document",
+  "short_name": "",
+  "social_image_alt": ""
 }

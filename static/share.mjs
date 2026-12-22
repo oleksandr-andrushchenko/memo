@@ -22,8 +22,12 @@ export function itemURL(baseURL, id) {
   return url.href;
 }
 
-export function sharingText(item, action = "item") {
-  if (!item) return "Help shape a shared memorandum. Propose an idea, support a commitment, and join the conversation.";
-  const prefix = action === "vote" ? "I support" : action === "created" ? "I proposed" : "An idea worth discussing";
-  return `${prefix}: “${item.title}” — help shape our memorandum.`;
+export function sharingText(item, action = "item", site = {}) {
+  const name = site.project_name || "Memo";
+  if (!item) {
+    const parts = [site.title, `Help shape the ${name}`, site.tagline].filter(Boolean);
+    return parts.map((part, i) => i === parts.length - 1 || /[.!?…]$/.test(part) ? part : `${part}.`).join(" ");
+  }
+  const prefix = action === "vote" ? "I support" : action === "created" ? "I proposed" : "A principle worth discussing";
+  return `${prefix}: “${item.title}” — help shape the ${name}`;
 }

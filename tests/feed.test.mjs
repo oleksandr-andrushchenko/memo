@@ -139,3 +139,28 @@ test("static first page hydrates without fetching and other tabs load on demand"
   assert.equal(calls[1].limit, 10);
   assert.equal(feed.hydrate(initial), false, "a different tab must not reuse the top snapshot");
 });
+
+test("ranked scroll follows the cursor and the next poll refreshes the full window", async () => {
+  const calls = [];
+  const items = catalog();
+  const feed = new LiveFeed(async (options) => {
+    calls.push(options);
+    return { ...snapshot(items, { ...options, offset: options.cursor ? 10 : 0 }), next_cursor: "continue" };
+  });
+  await feed.refresh();
+  assert.equal((await feed.loadMore()).items.length, 20);
+  assert.equal(calls[1].cursor, "continue");
+  assert.equal(calls[1].limit, 10);
+  assert.equal(calls[1].offset, undefined);
+  await feed.refresh();
+  assert.equal(calls[2].limit, 20);
+  assert.equal(calls[2].offset, 0);
+});
+
+test("Common ground retains the server order even when the second item has more votes", async () => {
+  const items = catalog(2);
+  items[1].total_votes = 100;
+  const feed = new LiveFeed(async options => ({ ...options, items, total_items: 2, has_more: false }));
+  feed.select("all", "common");
+  assert.deepEqual((await feed.refresh()).items.map(item => item.id), ["00000", "00001"]);
+});

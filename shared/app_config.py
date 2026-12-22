@@ -27,10 +27,12 @@ def load_config(environ=None, site_file=None):
     for key in ("title", "purpose", "party_a", "party_b"):
         if not isinstance(site[key], str) or not site[key].strip():
             raise ValueError(f"{key} must be nonempty text")
-    for key in ("seo_title", "seo_description", "voting_instructions", "proposal_button_label", "about_intro"):
+    for key in ("project_name", "short_name", "social_image_alt", "tagline", "seo_title", "seo_description", "voting_instructions", "proposal_button_label", "about_intro"):
         if not isinstance(site[key], str):
             raise ValueError(f"{key} must be text")
         site[key] = site[key].strip()
+    if site["brand_icon"] not in ("document", "human-ai"):
+        raise ValueError("Unknown brand_icon")
     due_date = site["due_date"]
     if due_date is not None:
         try:
@@ -59,6 +61,9 @@ def load_config(environ=None, site_file=None):
         "allowed_origin": env.get("ALLOWED_ORIGIN", ""),
         "aws_region": env.get("AWS_REGION", "us-west-2"),
         "dynamodb_endpoint": env.get("DYNAMODB_ENDPOINT", ""),
+        "audit_table": env.get("AUDIT_TABLE", ""),
+        "security_table": env.get("SECURITY_TABLE", ""),
+        "edge_secret": env.get("EDGE_SECRET", ""),
         "dynamodb_table": env.get("DYNAMODB_TABLE", "app"),
         "auth_provider": env.get("AUTH_PROVIDER", "local" if env.get("APP_STAGE", "local") == "local" else "cognito"),
         "email_files_dir": env.get("EMAIL_FILES_DIR", ".emails"),
@@ -76,8 +81,12 @@ def create_store(settings=None):
         from memo.store import Store
         return Store(settings["memo_db"])
     if settings["storage_backend"] == "dynamodb":
+        if settings.get("app_stage") == "prod" and (not settings.get("security_table") or not settings.get("audit_table")
+                                                     or len({settings["security_table"], settings["audit_table"], settings["dynamodb_table"]}) != 3):
+            raise ValueError("Production requires separate application, audit and security tables")
         from memo.dynamo_store import DynamoStore
-        return DynamoStore(settings["dynamodb_table"], settings["dynamodb_endpoint"], settings["aws_region"])
+        return DynamoStore(settings["dynamodb_table"], settings["dynamodb_endpoint"], settings["aws_region"],
+                           audit_table=settings.get("audit_table"), security_table=settings.get("security_table"))
     raise ValueError("STORAGE_BACKEND must be sqlite or dynamodb")
 
 

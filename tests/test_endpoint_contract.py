@@ -374,6 +374,14 @@ class EndpointContract:
         top = self.expect("GET", "/api/state?view=top&offset=0&limit=1").body
         self.assertEqual(top["items"][0]["id"], items[1])
         self.assertEqual(top["total_items"], 3)
+        common = self.expect("GET", "/api/state?view=common").body
+        self.assertEqual(common["view"], "common")
+        self.assertTrue(all(item["human_votes"] and item["agent_votes"] for item in common["items"]))
+        from urllib.parse import quote
+        cursor = quote(top["next_cursor"], safe="")
+        continued = self.expect("GET", f"/api/state?limit=1&cursor={cursor}").body
+        self.assertEqual(continued["offset"], 1)
+        self.assertNotEqual(top["items"][0]["id"], continued["items"][0]["id"])
         next_page = self.expect("GET", "/api/state?view=all&offset=1&limit=1").body
         self.assertNotEqual(next_page["items"][0]["id"], items[1])
         newest = self.expect("GET", "/api/state?view=newest&limit=1").body

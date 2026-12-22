@@ -10,7 +10,9 @@ RUN pip install --no-cache-dir -r /app/tests/requirements.txt
 COPY shared /app/shared
 COPY api-lambda /app/api-lambda
 COPY web-lambda /app/web-lambda
-COPY static/styles.css static/scripts.js static/share.mjs static/feed.mjs static/auth.mjs static/forms.mjs static/favicon.svg /app/static/
+COPY static/vendor /app/static/vendor/
+COPY static/branding /app/static/branding/
+COPY static/styles.css static/scripts.js static/share.mjs static/feed.mjs static/auth.mjs static/forms.mjs /app/static/
 COPY scripts /app/scripts
 COPY tests /app/tests
 COPY cf.yml cf-code.yml cf-cert.yml docker-compose.yml docker-compose.test.yml docker-compose.scripts.yml Makefile .env.example .env.test.example /app/

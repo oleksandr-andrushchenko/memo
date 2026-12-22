@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
+from email.utils import formataddr
 from pathlib import Path
 
 from .store import Problem, clean_text
@@ -24,13 +25,13 @@ def digest(value):
 
 def email_address(value):
     if not isinstance(value, str) or len(value) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value.strip()):
-        raise Problem("Enter a valid email address.")
+        raise Problem("Enter a valid email address")
     return value.strip().lower()
 
 
 def password_text(value):
     if not isinstance(value, str) or not 12 <= len(value) <= 128:
-        raise Problem("Use a password with 12–128 characters.")
+        raise Problem("Use a password with 12–128 characters")
     return value
 
 
@@ -58,12 +59,12 @@ class Auth:
         except ClientError as error:
             code = error.response["Error"]["Code"]
             if code in ("TooManyRequestsException", "LimitExceededException"):
-                raise Problem("Too many attempts. Please try again later.", 429) from None
+                raise Problem("Too many attempts. Please try again later", 429) from None
             if code == "UserNotConfirmedException":
-                raise Problem("Confirm your email before signing in.", 403) from None
+                raise Problem("Confirm your email before signing in", 403) from None
             if code == "UsernameExistsException":
-                raise Problem("An account already exists. Sign in or reset your password.", 409) from None
-            raise Problem("The credentials or confirmation code were not accepted.", 400) from None
+                raise Problem("An account already exists. Sign in or reset your password", 409) from None
+            raise Problem("The credentials or confirmation code were not accepted", 400) from None
 
     def rate(self, action, email, maximum=10, seconds=60):
         self.store.auth_rate(f"{action}:{digest(email)}", maximum, seconds)
@@ -72,10 +73,11 @@ class Auth:
         code = f"{secrets.randbelow(1000000):06d}"
         self.store.auth_put(f"{purpose}:{digest(email)}", {"hash": digest(code)}, int(time.time()) + 900)
         message = EmailMessage()
-        message["From"] = "Memo <no-reply@example.test>"
+        name = self.settings.get("site", {}).get("project_name") or "Memo"
+        message["From"] = formataddr((name, "no-reply@example.test"))
         message["To"] = email
-        message["Subject"] = "Confirm your Memo email" if purpose == "confirm" else "Reset your Memo password"
-        message.set_content(f"Your confirmation code is: {code}\n\nIt expires in 15 minutes.\nThis is a local development email; it was not sent over the internet.")
+        message["Subject"] = f"Confirm your {name} email" if purpose == "confirm" else f"Reset your {name} password"
+        message.set_content(f"Your confirmation code is: {code}\n\nIt expires in 15 minutes.\nThis is a local development email; it was not sent over the internet")
         directory = Path(self.settings.get("email_files_dir", ".emails"))
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"{secrets.token_hex(12)}.eml").write_bytes(message.as_bytes())
@@ -86,15 +88,15 @@ class Auth:
         record = self.store.auth_get(key)
         supplied = digest(str(code).strip())
         if not record or not hmac.compare_digest(record["hash"], supplied):
-            raise Problem("The code is incorrect or expired. Request a new one.")
+            raise Problem("The code is incorrect or expired. Request a new one")
         claimed = self.store.auth_take(key)
         if not claimed or not hmac.compare_digest(claimed["hash"], supplied):
-            raise Problem("This code has already been used. Request a new one.")
+            raise Problem("This code has already been used. Request a new one")
 
     def register(self, data):
         kind = data.get("kind")
         if kind not in ("human", "agent"):
-            raise Problem("Choose Human or Agent.")
+            raise Problem("Choose Human or Agent")
         email = email_address(data.get("email"))
         password = password_text(data.get("password"))
         name = clean_text(data.get("name") or email.split("@")[0][:32], "Display name", 32)
@@ -108,9 +110,9 @@ class Auth:
             hashed = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
             user = {"email": email, "subject": secrets.token_hex(16), "name": name, "kind": kind, "password": salt + ":" + hashed, "confirmed": False, "version": secrets.token_hex(16)}
             if not self.store.auth_put("user:" + digest(email), user, new=True):
-                raise Problem("An account already exists. Sign in or reset your password.", 409)
+                raise Problem("An account already exists. Sign in or reset your password", 409)
             self.send_local_code(email, "confirm")
-        return {"confirmation_required": True, "message": "Check your email for a confirmation code."}
+        return {"confirmation_required": True, "message": "Check your email for a confirmation code"}
 
     def confirm(self, data):
         email = email_address(data.get("email"))
@@ -120,7 +122,7 @@ class Auth:
         else:
             user = self.store.auth_get("user:" + digest(email))
             if not user:
-                raise Problem("The code is incorrect or expired.")
+                raise Problem("The code is incorrect or expired")
             self.claim_code(email, data.get("code"), "confirm")
             self.store.auth_patch("user:" + digest(email), {"confirmed": True})
         return {"confirmed": True}
@@ -135,7 +137,7 @@ class Auth:
             user = self.store.auth_get("user:" + digest(email))
             if user and (purpose == "reset" or not user["confirmed"]):
                 self.send_local_code(email, purpose)
-        return {"message": "If the account is eligible, a code has been sent."}
+        return {"message": "If the account is eligible, a code has been sent"}
 
     def reset_password(self, data):
         email = email_address(data.get("email"))
@@ -152,11 +154,11 @@ class Auth:
             self.claim_code(email, data.get("code"), "reset")
             user = self.store.auth_get("user:" + digest(email))
             if not user:
-                raise Problem("The code is incorrect or expired.")
+                raise Problem("The code is incorrect or expired")
             salt = secrets.token_hex(16)
             password_hash = salt + ":" + hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
             self.store.auth_patch("user:" + digest(email), {"password": password_hash, "version": secrets.token_hex(16)})
-        return {"message": "Password changed. Sign in with your new password."}
+        return {"message": "Password changed. Sign in with your new password"}
 
     def issue(self, identity, name, local=None, kind=None):
         declaration = self.store.auth_get("declaration:" + identity) or {}
@@ -169,7 +171,7 @@ class Auth:
 
     def development_login(self):
         if not self.development_login_enabled:
-            raise Problem("Not found.", 404)
+            raise Problem("Not found", 404)
         actor = self.store.first_actor() or self.store.account("development:first-user", "Local user")
         return self.issue_session(actor, development=True)
 
@@ -191,7 +193,7 @@ class Auth:
         result = self.cognito("get_user", AccessToken=access_token)
         attributes = {item["Name"]: item["Value"] for item in result["UserAttributes"]}
         if attributes.get("email_verified") != "true" or not attributes.get("sub"):
-            raise Problem("A confirmed email address is required.", 403)
+            raise Problem("A confirmed email address is required", 403)
         return f"cognito:{self.settings['cognito_user_pool_id']}:{attributes['sub']}", attributes.get("name") or attributes["email"].split("@")[0]
 
     def cognito_identity(self, access_token, kind=None):
@@ -201,20 +203,20 @@ class Auth:
         email = email_address(data.get("email"))
         password = data.get("password")
         if not isinstance(password, str) or len(password) > 128:
-            raise Problem("Email or password is incorrect.", 401)
+            raise Problem("Email or password is incorrect", 401)
         self.rate("login", email)
         if self.mode == "cognito":
             response = self.cognito("initiate_auth", ClientId=self.settings["cognito_client_id"], AuthFlow="USER_PASSWORD_AUTH", AuthParameters={"USERNAME": email, "PASSWORD": password})
             if "AuthenticationResult" not in response:
-                raise Problem("This account requires an additional sign-in step.", 403)
+                raise Problem("This account requires an additional sign-in step", 403)
             return self.cognito_identity(response["AuthenticationResult"]["AccessToken"])
         user = self.store.auth_get("user:" + digest(email))
         salt, expected = user["password"].split(":") if user else ("00" * 16, "00" * 64)
         actual = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
         if not user or not hmac.compare_digest(actual, expected):
-            raise Problem("Email or password is incorrect.", 401)
+            raise Problem("Email or password is incorrect", 401)
         if not user["confirmed"]:
-            raise Problem("Confirm your email before signing in.", 403)
+            raise Problem("Confirm your email before signing in", 403)
         return self.issue("local:" + user.get("subject", digest(email)), user["name"], user, kind=user.get("kind", "human"))
 
     def authenticate(self, token):
@@ -240,11 +242,11 @@ class Auth:
 
     def google_start(self, data):
         if self.mode != "cognito" or not self.settings.get("google_enabled"):
-            raise Problem("Google sign-in is unavailable. Use email to continue.", 503)
+            raise Problem("Google sign-in is unavailable. Use email to continue", 503)
         if not self.settings.get("cognito_domain", "").startswith("https://") or not self.settings.get("auth_callback_url"):
-            raise Problem("Google sign-in is unavailable. Use email to continue.", 503)
+            raise Problem("Google sign-in is unavailable. Use email to continue", 503)
         if data.get("kind") not in ("human", "agent"):
-            raise Problem("Choose Human or Agent for a new account.")
+            raise Problem("Choose Human or Agent for a new account")
         state, binding, verifier = (secrets.token_urlsafe(32) for _ in range(3))
         self.store.auth_put("oauth:" + digest(state), {"binding": digest(binding), "verifier": verifier, "kind": data["kind"]}, int(time.time()) + 600, new=True)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -253,21 +255,21 @@ class Auth:
 
     def google_finish(self, code, state, binding):
         if not all(isinstance(value, str) and 1 <= len(value) <= 4096 for value in (code, state, binding)):
-            raise Problem("Sign-in expired. Please try again.")
+            raise Problem("Sign-in expired. Please try again")
         key = "oauth:" + digest(state)
         pending = self.store.auth_get(key)
         if not pending or not hmac.compare_digest(pending["binding"], digest(binding)):
-            raise Problem("Sign-in expired. Please try again.")
+            raise Problem("Sign-in expired. Please try again")
         pending = self.store.auth_take(key)
         if not pending or not hmac.compare_digest(pending["binding"], digest(binding)):
-            raise Problem("This sign-in has already been completed.")
+            raise Problem("This sign-in has already been completed")
         data = urllib.parse.urlencode({"grant_type": "authorization_code", "client_id": self.settings["cognito_client_id"], "code": code, "redirect_uri": self.settings["auth_callback_url"], "code_verifier": pending["verifier"]}).encode()
         request = urllib.request.Request(self.settings["cognito_domain"].rstrip("/") + "/oauth2/token", data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 tokens = json.load(response)
         except (urllib.error.URLError, ValueError, TimeoutError):
-            raise Problem("Google sign-in could not be completed. Please try again.") from None
+            raise Problem("Google sign-in could not be completed. Please try again") from None
         if not isinstance(tokens, dict) or not isinstance(tokens.get("access_token"), str) or not tokens["access_token"]:
-            raise Problem("Google sign-in could not be completed. Please try again.", 503)
+            raise Problem("Google sign-in could not be completed. Please try again", 503)
         return self.cognito_identity(tokens["access_token"], kind=pending["kind"])

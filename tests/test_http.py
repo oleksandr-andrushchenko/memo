@@ -43,7 +43,7 @@ class HTTPTests(unittest.TestCase):
         cls.auth = Auth(cls.store, {"auth_provider": "local", "app_stage": "local", "email_files_dir": str(Path(cls.directory.name) / "emails")})
         cls.server = SimpleNamespace(
             store=cls.store, allowed_hosts={"localhost:8000"},
-            config={**load_config()["site"], "mode": "local", "public_url": "", "support_url": ""},
+            config={**load_config({}, Path(__file__).with_name("site-config.json"))["site"], "mode": "local", "public_url": "", "support_url": ""},
             auth=cls.auth,
         )
 
@@ -164,24 +164,34 @@ class HTTPTests(unittest.TestCase):
             response, _ = self.request("GET", path)
             self.assertEqual(response.status, 404)
 
-    def test_all_serving_layers_allow_bootstrap_source_maps_and_fonts_with_the_same_policy(self):
+    def test_only_production_cloudfront_allows_google_analytics(self):
         response, _ = self.request("GET", "/")
         policy = response.getheader("Content-Security-Policy")
         directives = dict(part.strip().split(" ", 1) for part in policy.split(";") if part.strip())
-        self.assertEqual(directives["connect-src"].split(), ["'self'", "https://cdn.jsdelivr.net"])
-        self.assertIn("https://fonts.googleapis.com", directives["style-src"].split())
-        self.assertIn("https://fonts.gstatic.com", directives["font-src"].split())
+        for name in ("connect-src", "script-src", "style-src", "font-src"):
+            self.assertEqual(directives[name].split(), ["'self'"])
         root = Path(__file__).resolve().parents[1]
-        for filename in ("web-lambda/nginx.conf", "cf.yml"):
-            configured = re.search(r'"(default-src[^"\n]+)"', (root / filename).read_text())[1]
-            self.assertEqual(configured, policy, filename)
+        self.assertIn(f'"{policy}"', (root / "web-lambda/nginx.conf").read_text())
+        cloudfront = (root / "cf.yml").read_text()
+        production, other = re.findall(r'"(default-src[^"\n]+)"', cloudfront)
+        self.assertEqual(other, policy)
+        self.assertIn("script-src 'self' https://www.googletagmanager.com;", production)
+        self.assertIn("connect-src 'self' https://*.google-analytics.com", production)
 
     def test_initial_html_allows_late_web_fonts_to_replace_fallbacks(self):
         _, page = self.request("GET", "/")
-        self.assertRegex(html.unescape(page.decode()), r'https://fonts\.googleapis\.com/css2\?[^"]*&display=swap(?:&|")')
+        self.assertNotIn(b"fonts.googleapis.com", page)
+        for family in ("jost", "source-sans-3"):
+            url = f"/vendor/{family}-latin.woff2"
+            self.assertIn(url.encode(), page)
+            response, body = self.request("GET", url)
+            self.assertEqual(response.getheader("Content-Type"), "font/woff2")
+            self.assertTrue(body.startswith(b"wOF2"))
+        _, css = self.request("GET", "/vendor/fonts.css")
+        self.assertIn(b"font-display: swap", css)
 
     def test_initial_html_already_contains_the_api_heading_and_description(self):
-        config = {**self.server.config, "title": "A & B: shared commitments", "purpose": "Agree on <clear> next steps."}
+        config = {**self.server.config, "title": "A & B: shared commitments", "purpose": "Agree on <clear> next steps"}
         with patch.object(self.server, "config", config):
             response, page = self.request("GET", "/")
             self.assertEqual(response.status, 200)

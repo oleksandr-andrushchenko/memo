@@ -15,7 +15,7 @@ logger.setLevel(logging.INFO)
 FILTERS = ("all", "human", "agent")
 UI_FIELDS = {
     "proposal_opened": ("item_id", None),
-    "sort_changed": ("view", ("top", "newest")),
+    "sort_changed": ("view", ("top", "newest", "common")),
     "author_filter_changed": ("kind", FILTERS),
     "vote_filter_changed": ("kind", FILTERS),
     "share_clicked": ("platform", ("whatsapp", "telegram", "twitter-x", "bluesky", "threads",
@@ -40,7 +40,7 @@ def ui_event(data, actor):
         if len(data) == 2 and isinstance(value, str) and (
                 value in choices if choices else re.fullmatch("[a-f0-9]{32}", value)):
             return event(name, actor, source="frontend", **{key: value})
-    raise Problem("Invalid UI event.")
+    raise Problem("Invalid UI event")
 
 
 def rejection(status):

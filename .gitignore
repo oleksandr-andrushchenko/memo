@@ -33,6 +33,7 @@ info.txt
 shared/data.json
 static/*
 !static/styles.css
+!static/vendor/
 !static/scripts.js
 !static/robots.txt
 !static/share.mjs
@@ -40,7 +41,7 @@ static/*
 !static/auth.mjs
 !static/forms.mjs
 .emails/
-!static/favicon.svg
+!static/branding/
 
 # Local MVP database, credentials, and browser test artifacts
 .local/

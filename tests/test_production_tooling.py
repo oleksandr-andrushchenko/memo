@@ -11,9 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import production_config as config
-from aws import Deployment, fetch_initial_snapshot
+from aws import Deployment, check_aws, check_settings, fetch_initial_snapshot
 from production_lock import run_locked, production_lock
 from utils import load_template
+from validate_infra import validate
 from worktree_production import link_production_env
 from create_worktree import copy_configuration, rewrite_env, SetupError, port_value
 
@@ -57,6 +58,35 @@ class ProductionToolingTests(unittest.TestCase):
         self.migrate(True)
         with patch("aws.cloud_values", side_effect=lambda values: config.cloud_values(values, self.reader)):
             return Deployment(path)
+
+    def test_preflight_and_safe_aws_errors(self):
+        values = check_settings(self.path)
+        zone = {"HostedZone": {"Name": "example.test.", "Config": {"PrivateZone": False}}}
+        identity = {"Account": "123456789012"}
+        with patch("shutil.which", return_value="aws"), patch("aws.aws_json") as call:
+            call.side_effect = [identity, zone]
+            with contextlib.redirect_stdout(io.StringIO()):
+                check_aws(values, identity["Account"])
+            call.side_effect = [identity]
+            with self.assertRaises(ValueError):
+                check_aws(values, "000000000000")
+            call.side_effect = [identity, zone]
+            with self.assertRaises(ValueError):
+                check_aws({**values, "DOMAIN_NAME": "notexample.test"})
+        deployment = self.deployment(self.path)
+        with patch("aws.subprocess.run", return_value=SimpleNamespace(returncode=1, stderr="private")) as run:
+            with self.assertRaises(ValueError) as error:
+                deployment.run(["s3", "cp", "private"])
+            self.assertTrue(run.call_args.kwargs["capture_output"])
+            self.assertNotIn("private", str(error.exception))
+
+    def test_block_local_prefix_and_incomplete_production_input(self):
+        for prefix in ("/memo/local/", "/memo/../"):
+            with self.assertRaises(config.ConfigurationError):
+                config.validate_prefix(prefix)
+        for overrides in ({"HOSTED_ZONE_ID": config.PLACEHOLDER}, {"APP_ENV": "dev"}, {"SES_FROM_EMAIL": "example@example.test"}):
+            with self.assertRaises(config.ConfigurationError):
+                config.validate_settings({**self.values, **overrides}, {})
 
     def test_production_requires_ssm(self):
         with self.assertRaises(ValueError):
@@ -198,7 +228,11 @@ class ProductionToolingTests(unittest.TestCase):
             fetch.assert_called_once_with("https://memo.example.test/")
             self.assertEqual(build.call_args.kwargs["snapshot"], snapshot)
             self.assertEqual(build.call_args.kwargs["settings"], {"site": site})
-            self.assertTrue(upload.called)
+            directory = build.call_args.args[0]
+            self.assertNotEqual(directory.name, ".site-build")
+            self.assertEqual(upload.call_args_list[0].args[0][2], str(directory))
+            self.assertFalse(directory.exists())
+            self.assertTrue(upload.call_args.args[0][3].endswith("/index.html"))
         with patch.object(deployment, "output", return_value="https://memo.example.test/"), patch("aws.fetch_initial_snapshot", side_effect=ValueError("Unavailable")), patch.object(deployment, "run") as upload:
             with self.assertRaises(ValueError):
                 deployment.execute("upload-site")
@@ -259,6 +293,18 @@ class ProductionToolingTests(unittest.TestCase):
         self.assertEqual(port_value("5300"), 5300)
         self.assertEqual(rewrite_env("KEY=keep\nPORT=1\nPORT=2\n", {"PORT": 3}), "KEY=keep\nPORT=3\n")
 
+    def test_templates_match_deployment_parameters_and_outputs(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            validate()
+        def incompatible(path):
+            template = load_template(path)
+            if path.name == "cf.yml":
+                del template["Parameters"]["ParameterPrefix"]
+            return template
+        with patch("validate_infra.load_template", incompatible), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "deployment parameters"):
+                validate()
+
     def test_https_and_access_log_policy_match_the_ported_practices(self):
         root = Path(__file__).resolve().parents[1]
         resources = load_template(root / "cf.yml")["Resources"]
@@ -269,7 +315,21 @@ class ProductionToolingTests(unittest.TestCase):
         self.assertNotIn("queryString", record)
         self.assertNotIn("authorization", record)
         self.assertEqual(resources["ApiAccessLogGroup"]["Properties"]["RetentionInDays"], 14)
+        private = resources["SecurityTable"]["Properties"]
+        self.assertEqual(private["TimeToLiveSpecification"], {"AttributeName": "expires_at", "Enabled": True})
+        self.assertNotIn("PointInTimeRecoverySpecification", private)
+        self.assertNotIn("TimeToLiveSpecification", resources["AuditTable"]["Properties"])
+        statements = resources["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        grants = [entry for entry in statements if "SecurityTable.Arn" in str(entry) or "AuditTable.Arn" in str(entry)]
+        self.assertEqual([entry["Action"] for entry in grants], ["dynamodb:PutItem"])
         distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
+        secret = resources["ApiFunction"]["Properties"]["Environment"]["Variables"]["EDGE_SECRET"]
+        self.assertEqual(distribution["Origins"][1]["OriginCustomHeaders"][0]["HeaderValue"], secret)
+        self.assertEqual(distribution["HttpVersion"], "http2and3")
+        self.assertTrue(distribution["DefaultCacheBehavior"]["Compress"])
+        encodings = resources["SiteCachePolicy"]["Properties"]["CachePolicyConfig"]["ParametersInCacheKeyAndForwardedToOrigin"]
+        self.assertTrue(encodings["EnableAcceptEncodingBrotli"])
+        self.assertTrue(encodings["EnableAcceptEncodingGzip"])
         self.assertEqual(distribution["DefaultCacheBehavior"]["ViewerProtocolPolicy"], "redirect-to-https")
 
 

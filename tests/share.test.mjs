@@ -20,5 +20,5 @@ test("proposal and vote shares have stable item links and accurate wording", () 
   assert.equal(itemURL("https://memo.example/#old"), "https://memo.example/");
   assert.match(sharingText({ title: "Open reports" }, "vote"), /^I support:/);
   assert.match(sharingText({ title: "Open reports" }, "created"), /^I proposed:/);
-  assert.match(sharingText(null), /memorandum/);
+  assert.match(sharingText(null, "item", { title: "How should humans and AI live together?", project_name: "Human–AI Memorandum" }), /How should humans and AI live together.*Human–AI Memorandum/);
 });

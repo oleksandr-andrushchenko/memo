@@ -35,6 +35,47 @@ class LambdaTests(unittest.TestCase):
         response = handle_event(event, self.store, self.settings)
         return response, json.loads(response["body"])
 
+    def test_optional_usage_only_counts_explicitly_enabled_requests(self):
+        from datetime import datetime, timezone
+        day = datetime.now(timezone.utc).date().isoformat()
+        data = {"event": "chat_opened"}
+        self.request("POST", "/api/ui-events", data)
+        self.assertEqual(self.store.usage(day), {})
+        self.request("POST", "/api/ui-events", data, headers={"x-memo-analytics": "1", "user-agent": "Firefox/127.0"})
+        self.assertEqual(self.store.usage(day)["browser_Firefox"], 1)
+        self.assertEqual(self.store.security_events(day), [])
+
+    def test_private_edge_metadata_and_public_history_are_separate(self):
+        self.settings["edge_secret"] = "isolated-test-origin"
+        response, _ = self.login()
+        cookies = [response["cookies"][0].split(";")[0]]
+        headers = {"x-memo-viewer-ip": "192.0.2.44", "cloudfront-viewer-country": "CA",
+                   "user-agent": "Mozilla/5.0 (Windows NT 10.0) Firefox/120.1 private-data",
+                   "accept-language": "en-CA,en;q=0.9", "x-memo-origin": "isolated-test-origin"}
+        _, item = self.request("POST", "/api/items", {"title": "Sample principle"}, cookies, headers)
+        event = self.store.history(item["id"])[0]
+        day = event["at"][:10]
+        records = self.store.security_events(day)
+        client = next(r for r in records if r["event_id"] == event["event_id"])["client"]
+        self.assertEqual(client, {"ip": "192.0.2.44", "browser": "Firefox", "major": "120", "os": "Windows",
+                                  "device": "desktop", "language": "en", "country": "CA", "client": "browser"})
+        self.assertNotIn("private-data", str(records))
+        headers.pop("x-memo-origin")
+        self.request("PUT", "/api/items/" + item["id"] + "/vote", {"supported": True}, cookies, headers)
+        records = self.store.security_events(day)
+        direct = next(r["client"] for r in records if r["action"] == "vote_added")
+        self.assertNotIn("country", direct)
+        self.assertNotIn("ip", direct)
+        _, report = self.request("GET", "/api/activity")
+        self.assertEqual(report["rows"][0]["human_vote_added"], 1)
+        for value in (event["actor_id"], item["id"], "192.0.2.44", "Firefox"):
+            self.assertNotIn(value, str(report))
+        self.request("POST", "/api/auth/login", {"email": "sample@example.test", "password": "invalid-password"})
+        records = self.store.security_events(day)
+        self.assertTrue({"register", "confirm", "login", "authentication_failed"} <= {r["action"] for r in records})
+        for value in ("invalid-password", "sample@example.test", cookies[0], "Sample principle"):
+            self.assertNotIn(value, str(records))
+
     def test_gateway_v2_session_creation_proposal_vote_and_secure_cookie(self):
         response, session = self.login()
         self.assertEqual(response["statusCode"], 200)

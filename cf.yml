@@ -15,6 +15,8 @@ Parameters:
   SESSourceArn: {Type: String, Default: ''}
   SESFromEmail: {Type: String, Default: ''}
 Conditions:
+  IsProduction:
+    Fn::Equals: [!Ref Stage, prod]
   HasParameters:
     Fn::Not:
       - Fn::Equals: [!Ref ParameterPrefix, '']
@@ -107,6 +109,50 @@ Resources:
         - {Key: Project, Value: !Ref Project}
         - {Key: Owner, Value: !Ref Owner}
         - {Key: Stage, Value: !Ref Stage}
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub '${AWS::StackName}-audit'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      SSESpecification: {SSEEnabled: true}
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: Stage, Value: !Ref Stage}
+  SecurityTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub '${AWS::StackName}-security'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      SSESpecification: {SSEEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires_at, Enabled: true}
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: Stage, Value: !Ref Stage}
+  OriginSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
   SiteBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -142,6 +188,9 @@ Resources:
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:ConditionCheckItem]
                 Resource: !GetAtt DynamoDBTable.Arn
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: [!GetAtt AuditTable.Arn, !GetAtt SecurityTable.Arn]
               - Fn::If:
                   - HasParameters
                   - Effect: Allow
@@ -173,6 +222,9 @@ Resources:
           PYTHONPATH: /var/task/shared
           STORAGE_BACKEND: dynamodb
           DYNAMODB_TABLE: !Ref DynamoDBTable
+          AUDIT_TABLE: !Ref AuditTable
+          SECURITY_TABLE: !Ref SecurityTable
+          EDGE_SECRET: !Sub '{{resolve:secretsmanager:${OriginSecret}:SecretString}}'
           APP_STAGE: !Ref Stage
           APP_ENV: !Ref Env
           ALLOWED_ORIGIN: !Sub 'https://${DomainName}'
@@ -262,16 +314,6 @@ Resources:
           event.request.headers['x-memo-viewer-ip'] = {value: event.viewer.ip};
           return event.request;
         }
-  ApiOriginPolicy:
-    Type: AWS::CloudFront::OriginRequestPolicy
-    Properties:
-      OriginRequestPolicyConfig:
-        Name: !Sub '${AWS::StackName}-api'
-        CookiesConfig: {CookieBehavior: all}
-        QueryStringsConfig: {QueryStringBehavior: all}
-        HeadersConfig:
-          HeaderBehavior: allExcept
-          Headers: [Host]
   DisabledCachePolicy:
     Type: AWS::CloudFront::CachePolicy
     Properties:
@@ -311,7 +353,11 @@ Resources:
           StrictTransportSecurity: {AccessControlMaxAgeSec: 31536000, Override: true}
           ContentSecurityPolicy:
             Override: true
-            ContentSecurityPolicy: "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://cdn.jsdelivr.net; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            ContentSecurityPolicy:
+              Fn::If:
+                - IsProduction
+                - "default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self'; font-src 'self'; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+                - "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
   Distribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -331,6 +377,9 @@ Resources:
             OriginAccessControlId: !Ref OriginAccessControl
             S3OriginConfig: {OriginAccessIdentity: ''}
           - Id: api
+            OriginCustomHeaders:
+              - HeaderName: X-Memo-Origin
+                HeaderValue: !Sub '{{resolve:secretsmanager:${OriginSecret}:SecretString}}'
             DomainName: !Sub '${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
             CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2]}
         DefaultCacheBehavior:
@@ -348,7 +397,8 @@ Resources:
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
             CachedMethods: [GET, HEAD]
             CachePolicyId: !Ref DisabledCachePolicy
-            OriginRequestPolicyId: !Ref ApiOriginPolicy
+            # AWS AllViewerExceptHostHeader includes CloudFront-Viewer-Country
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt ViewerAddress.FunctionARN
@@ -385,5 +435,7 @@ Outputs:
   SiteBucketName: {Value: !Ref SiteBucket}
   DistributionId: {Value: !Ref Distribution}
   ApiFunctionName: {Value: !Ref ApiFunction}
+  SecurityTableName: {Value: !Ref SecurityTable}
+  AuditTableName: {Value: !Ref AuditTable}
   DynamoDBTableName: {Value: !Ref DynamoDBTable}
   SiteURL: {Value: !Sub 'https://${DomainName}/'}

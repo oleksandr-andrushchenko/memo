@@ -21,9 +21,7 @@ button, a { touch-action: manipulation; }
 .api-docs { font-size: 14px; line-height: 1.6; }
 .api-docs pre { font-size: 12px; }
 .api-docs td code { overflow-wrap: anywhere; }
-.brand { font-family: var(--font-display); font-size: 22px; letter-spacing: -1px; }
-.brand-icon { width: 30px; height: 30px; font-size: 25px; letter-spacing: -2px; }
-.brand-dot { margin-left: -6px; }
+.brand { font-family: var(--font-display); font-size: 19px; letter-spacing: -.5px; max-width: calc(100% - 66px); min-width: 0; }
 .account-label { max-width: 110px; }
 .intro { padding-top: 26px; }
 .intro-heading { gap: 12px 20px; margin: 12px 0 8px; }
@@ -100,6 +98,7 @@ form label span { font-size:10px; }
 @media (max-width: 600px) {
   .wrap { padding-inline: 16px; }
   .site-header { min-height: 54px; }
+  .brand { font-size: clamp(14px, calc(10vw - 18px), 19px); }
   .intro { padding-top: 20px; }
   .intro-description { font-size: 15px; }
   .intro-instruction { font-size: 13px; }

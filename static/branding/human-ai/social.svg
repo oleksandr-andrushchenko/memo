@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>Human–AI Memorandum</title>
+  <rect width="1200" height="630" fill="#f6f4ee"/>
+  <g fill="#101318" font-family="Jost,sans-serif" font-weight="700">
+    <g transform="translate(66 61) scale(.9)"><title>Human–AI Memorandum</title>
+  <rect width="64" height="64" rx="14" fill="#ffc107"/>
+  <path fill="#101318" fill-rule="evenodd" d="M6 17h6v12h7V17h6v30h-6V35h-7v12H6zm32 30 7.5-30h7L60 47h-6.5l-1.2-6H45l-1.2 6zm8.2-11.5h5L48.7 24z"/>
+  <path d="M33 26v12m-6-6h12" fill="none" stroke="#101318" stroke-width="4"/></g>
+    <text x="140" y="102" font-size="34" letter-spacing="-1">Human–AI Memorandum</text>
+    <g font-size="83" letter-spacing="-3">
+      <text x="62" y="250">How should</text>
+      <text x="62" y="338">humans and AI</text>
+      <text x="62" y="426">live together?</text>
+    </g>
+    <path d="M67 475h530" stroke="#101318" stroke-width="2"/>
+    <text x="66" y="546" font-family="Source Sans 3,sans-serif" font-size="31">human-ai-memo.org</text>
+  </g>
+  <g transform="translate(646 75)">
+    <circle cx="242" cy="240" r="234" fill="#ffca28"/>
+    <path fill="#101318" d="M-11 484V201C-11 125 25 79 95 79c70 0 105 43 105 111v30l30 55q4 9-6 11l-23 6v38q0 44-45 44h-23v31c38 12 63 37 77 79z"/>
+    <path fill="#f6f4ee" d="M166 203a11 15 0 1 1-22 0 11 15 0 1 1 22 0"/>
+    <path d="M136 171q18-15 36-2M166 317q12 14 32 10" stroke="#f6f4ee" stroke-width="7" fill="none" stroke-linecap="round"/>
+    <path d="M370 131V83" stroke="#101318" stroke-width="12"/>
+    <circle cx="370" cy="72" r="19" fill="#f6f4ee" stroke="#101318" stroke-width="10"/>
+    <path d="M277 484v-33q0-44 60-44v-46h-24q-36 0-36-38V168q0-40 40-40h135q45 0 45 45v311z" fill="#5588fc" stroke="#101318" stroke-width="11" stroke-linejoin="round"/>
+    <rect x="279" y="172" width="126" height="83" rx="31" fill="#101318"/>
+    <rect x="310" y="192" width="17" height="40" rx="8.5" fill="#f6f4ee"/>
+    <path d="M278 310h28l13-12M337 362h65M337 407h51M438 193v40m21-40v40" fill="none" stroke="#101318" stroke-width="10" stroke-linecap="round"/>
+    <path fill="#101318" d="M241 37q4 55 44 60-40 6-44 60-5-54-44-60 39-5 44-60"/>
+    <path stroke="#101318" stroke-width="11" d="M-11 484h508"/>
+  </g>
+</svg>
