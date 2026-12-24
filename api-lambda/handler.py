@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from app_config import config, create_store
 from memo import audit
-from memo.events import configure, diagnostic, failure, rejection, runtime_settings
+from memo.events import configure, failure, finish_request, rejection, runtime_settings
 from memo.server import Handler
 from memo.store import Problem
 from memo.auth import Auth, SESSION_SECONDS
@@ -26,6 +26,7 @@ class LambdaRequest(Handler):
         self.client_address = (event["requestContext"]["http"].get("sourceIp", ""), 0)
         self.request_id = event["requestContext"].get("requestId", "")
         self.command = event["requestContext"]["http"]["method"]
+        self.request_version = event["requestContext"]["http"].get("protocol", "")
         self.path = event.get("rawPath", "/")
         if event.get("rawQueryString"):
             self.path += "?" + event["rawQueryString"]
@@ -60,7 +61,6 @@ class LambdaRequest(Handler):
         return audit.client_details(self.headers, address, edge=self.trusted_edge)
 
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
-        diagnostic(self.path, status, request=self)
         if content_type.startswith("text/html"):
             payload = "" if self.command == "HEAD" else body.decode("utf-8")
         else:
@@ -71,8 +71,10 @@ class LambdaRequest(Handler):
             self.result["cookies"].append(self.cookie("memo_session", cookie, SESSION_SECONDS if cookie else 0))
         if status == 429:
             self.result["headers"]["Retry-After"] = "60"
+        finish_request(self, status)
 
     def redirect(self, location, cookies):
+        finish_request(self, 303)
         self.result = {"statusCode": 303, "headers": {"Location": location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}, "cookies": cookies, "body": ""}
 
 

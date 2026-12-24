@@ -95,13 +95,24 @@ class EndpointContract:
             "method": "GET", "route": "/api/state", "client": "browser", "browser": "Firefox",
             "major": "127", "os": "Windows", "device": "desktop", "language": "en",
         })
-        self.assertIn("GET /api/{unknown} · sign-in required", unknown.alert)
-        self.assertIn("automated", unknown.alert)
-        self.assertIn("invalid or expired token", token.alert)
-        self.assertIn("invalid or expired session", session.alert)
+        self.assertIn('GET https://memo.example/api/{unknown} HTTP/1.1" 401 ', unknown.access_line)
+        self.assertEqual(unknown.alert_context, {"client": "automated", "reason": "sign-in required"})
+        self.assertEqual(token.alert_context["reason"], "invalid or expired token")
+        self.assertEqual(session.alert_context["reason"], "invalid or expired session")
         for record in logs.records:
-            for hidden in ("private", "127.0.0.1", "Country DE"):
-                self.assertNotIn(hidden, record.message + record.alert)
+            self.assertNotIn("country", record.alert_context)
+            for hidden in ("private", "127.0.0.1"):
+                self.assertNotIn(hidden, record.message + record.alert + record.access_line + str(record.alert_context))
+
+    def test_access_lines_use_final_status_for_failed_visits_and_redirects(self):
+        with self.assertLogs("memo.events", "INFO") as logs:
+            self.expect("GET", "/api/state?visit=1&view=invalid", status=400)
+            self.expect("GET", "/api/auth/google/callback?code=private", status=303)
+        visit, rejected, redirected = logs.records
+        self.assertIn('/api/state HTTP/1.1" 400 ', visit.access_line)
+        self.assertEqual(visit.access_line, rejected.access_line)
+        self.assertIn('/api/auth/google/callback HTTP/1.1" 303 ', redirected.access_line)
+        self.assertNotIn("private", redirected.access_line)
 
     def test_safe_event_contract_and_temporary_participation_ban(self):
         with self.assertLogs("memo.events", "INFO") as records:
@@ -548,5 +559,5 @@ class LambdaEndpointTests(EndpointContract, unittest.TestCase):
         parts = urlsplit(path)
         values = {"host": "memo.example", "origin": "https://memo.example", "content-type": "application/json", "x-memo-request": "1", **{key.lower(): value for key, value in (headers or {}).items()}}
         cookies = values.pop("cookie", "")
-        response = handle_event({"version": "2.0", "rawPath": parts.path, "rawQueryString": parts.query, "headers": values, "requestContext": {"http": {"method": method}}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True, "cookies": cookies.split("; ") if cookies else []}, self.store, self.settings)
+        response = handle_event({"version": "2.0", "rawPath": parts.path, "rawQueryString": parts.query, "headers": values, "requestContext": {"http": {"method": method, "protocol": "HTTP/1.1"}}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True, "cookies": cookies.split("; ") if cookies else []}, self.store, self.settings)
         return SimpleNamespace(status=response["statusCode"], headers={key.lower(): value for key, value in response["headers"].items()}, cookies=response.get("cookies", []), body=json.loads(response["body"]) if response["body"] else None)

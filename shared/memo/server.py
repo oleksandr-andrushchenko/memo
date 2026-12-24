@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from app_config import config, create_store
 from . import audit
 from .assets import ASSETS as PUBLIC_ASSETS, brand_assets
-from .events import configure, diagnostic, event, failure, logger, rejection, runtime_settings, ui_event
+from .events import configure, event, failure, finish_request, logger, rejection, runtime_settings, ui_event
 from .presentation import generated_assets, render_html
 from .auth import Auth, SESSION_SECONDS
 from .store import Problem, Store
@@ -34,7 +34,7 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
         if content_type.startswith("application/json"):
             body = json.dumps(body).encode()
-        diagnostic(self.path, status, request=self)
+        finish_request(self, status)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -70,6 +70,7 @@ class Handler(BaseHTTPRequestHandler):
         return cookies
 
     def redirect(self, location, cookies):
+        finish_request(self, 303)
         self.send_response(303)
         self.send_header("Location", location)
         self.send_header("Cache-Control", "no-store")

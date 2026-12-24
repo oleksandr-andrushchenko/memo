@@ -63,15 +63,23 @@ The handler sends one notification per eligible log record. A repeated vote with
 
 ## Request details
 
-Application logs and private Telegram alerts include the HTTP method and a recognized route. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use the gateway request ID, when present, to find the corresponding API access log entry in CloudWatch
+Telegram shows each request event on one line. The access log fields give the method, destination, HTTP version, response status and browser summary. The trailing JSON holds the event, client type, country, language, request ID, project and UTC time when available
 
-The client line shows the estimated client type, browser and major version, operating system, device, approximate country and primary language when available. Only a verified CloudFront request supplies country. Browser and language hints are self-reported. A bot can appear to be a browser
+```text
+🔵 [prod] INFO app: - - "GET https://humanaimemo.org/api/state HTTP/1.1" 200 - "-" "Chrome 137 Windows desktop" {"event":"New browser visitor","client":"browser","country":"KR","language":"en","request_id":"example-id","project":"Human–AI Memorandum","time":"2026-12-24T02:35:51Z"}
+```
+
+A dash marks a withheld or unavailable field, including the client IP, user identity, response size and referrer. The destination combines the configured public origin with a recognized route. Without a configured origin, the alert uses the route alone. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use `request_id` to find the API Gateway access log entry in CloudWatch
+
+The HTTP version comes from the local HTTP server or API Gateway. The status reflects the response sent by the application. For a rejected Google sign-in callback, the access line shows the 303 redirect and the event includes the underlying error status
+
+Only a verified CloudFront request supplies country. Browser, operating system, device and primary language are estimates from self-reported headers. A bot can appear to be a browser
 
 HTTP 401 alerts distinguish missing sign-in, rejected credentials, unsupported authorization schemes, invalid or expired tokens and invalid or expired sessions. An anonymous request to an unknown API path can reach the sign-in check before route matching finishes
 
 ### INFO events
 
-Each `logger.info` record has a source, event name and request details for HTTP actions. Actor fields mean the opaque account ID and participant type. Telegram shows the type and omits the account ID
+Each INFO action record has a source, event name and request details for HTTP actions. Actor fields mean the opaque account ID and participant type. Telegram shows the type and omits the account ID
 
 | Event | Trigger | Extra server fields |
 | --- | --- | --- |

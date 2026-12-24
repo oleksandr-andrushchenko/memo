@@ -81,34 +81,58 @@ class LambdaTests(unittest.TestCase):
                           "Vote added", "Vote withdrawn", "Chat message posted", "Browser · statistics opened", "Signed out"):
                 self.assertEqual(sum(label in text for text in alerts), 1, label)
             self.assertEqual(len(alerts), 10)
+            self.assertTrue(all(len(text.splitlines()) == 1 for text in alerts))
+            self.assertIn('"POST https://memo.example/api/items -" 201 ', alerts[4])
+            self.assertIn('"PUT https://memo.example/api/items/{id}/vote -" 200 ', alerts[5])
+            self.assertIn('"POST https://memo.example/api/messages -" 201 ', alerts[7])
             for private in ("Private", "example.test", cookies[0]):
                 self.assertNotIn(private, str(alerts))
 
     def test_telegram_request_metadata_uses_trusted_edge_and_gateway_id(self):
         self.settings["edge_secret"] = "private-origin"
         self.addCleanup(configure, {})
-        configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"})
+        configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"}, stage="prod")
         request = {
             "rawPath": "/api/state", "rawQueryString": "visit=1&code=private",
             "headers": {"x-memo-origin": "private-origin", "cloudfront-viewer-country": "CA",
                         "x-memo-viewer-ip": "192.0.2.5", "user-agent": "Android Mobile Chrome/120.3 private",
-                        "accept-language": "fr-CA", "x-request-id": "private"},
-            "requestContext": {"http": {"method": "GET", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
+                        "accept-language": "fr-CA", "x-request-id": "private", "host": "private.example",
+                        "referer": "https://private.example/?code=private"},
+            "requestContext": {"http": {"method": "GET", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
         }
         with patch("memo.events.send_message") as send:
             handle_event(request, self.store, self.settings)
             request.update(rawPath="/api/private", headers={"cloudfront-viewer-country": "CA"})
             request["requestContext"]["requestId"] = "private\nspoof"
+            request["requestContext"]["http"]["protocol"] = 'HTTP/1.1"\nprivate'
             handle_event(request, self.store, self.settings)
         visitor, warning = [call.args[-1] for call in send.call_args_list]
-        self.assertIn("New browser visitor\nGET /api/state", visitor)
-        self.assertIn("browser · Chrome 120 · Android · mobile · Country CA · Language fr", visitor)
-        self.assertIn("Request ID gateway-123=", visitor)
-        self.assertIn("HTTP 401\nGET /api/{unknown} · sign-in required", warning)
-        for hidden in ("Country CA", "Chrome", "Request ID"):
+        prefix = '🔵 [prod] INFO app: - - "GET https://memo.example/api/state HTTP/1.1" 200 - "-" "Chrome 120 Android mobile" '
+        self.assertTrue(visitor.startswith(prefix))
+        context = json.loads(visitor.removeprefix(prefix))
+        self.assertEqual(context["event"], "New browser visitor")
+        self.assertEqual(context["client"], "browser")
+        self.assertEqual((context["country"], context["language"]), ("CA", "fr"))
+        self.assertEqual(context["request_id"], "gateway-123=")
+        self.assertTrue(warning.startswith('🟠 [prod] WARNING app: - - "GET https://memo.example/api/{unknown} -" 401 - "-" "-" '))
+        self.assertIn('"reason":"sign-in required"', warning)
+        for hidden in ('"country"', "Chrome", "request_id", "\n"):
             self.assertNotIn(hidden, warning)
         for hidden in ("private", "192.0.2.", "code="):
             self.assertNotIn(hidden, visitor + warning)
+
+    def test_debug_request_uses_only_a_safe_configured_origin(self):
+        self.addCleanup(configure, {})
+        configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing", "TELEGRAM_LOG_LEVEL": "DEBUG"})
+        with patch("memo.events.send_message") as send:
+            self.settings["site"]["public_url"] = "https://public.example/"
+            self.request("GET", "/api/health")
+            self.settings["site"]["public_url"] = "https://private@example.test/?code=private"
+            self.request("GET", "/api/health", headers={"host": "private.example"})
+        first, second = [call.args[-1] for call in send.call_args_list]
+        self.assertIn('⚪ [local] DEBUG app: - - "GET https://public.example/api/health -" 200 ', first)
+        self.assertIn('"GET /api/health -" 200 ', second)
+        self.assertNotIn("private", second)
 
     def test_optional_usage_only_counts_explicitly_enabled_requests(self):
         from datetime import datetime, timezone

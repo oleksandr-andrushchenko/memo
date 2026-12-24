@@ -77,22 +77,40 @@ def request_details(request, status=None):
     return details
 
 
-def alert(summary, details):
-    if details:
-        summary += f"\n{details['method']} {details['route']}"
-        if "reason" in details:
-            summary += " · " + details["reason"]
-        browser = " ".join(details[key] for key in ("browser", "major") if key in details)
-        client = [details.get("client"), browser, details.get("os"), details.get("device")]
-        if "country" in details:
-            client.append("Country " + details["country"])
-        if "language" in details:
-            client.append("Language " + details["language"])
-        if any(client):
-            summary += "\n" + " · ".join(filter(None, client))
-        if "request_id" in details:
-            summary += "\nRequest ID " + details["request_id"]
-    return {"alert": summary}
+def access_line(request, status, details):
+    # Never use the request Host, raw URL, Referer, IP or User-Agent.
+    origin = request.server.config.get("public_url") or getattr(request.server, "allowed_origin", "")
+    if not re.fullmatch(r"https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/?", origin):
+        origin = ""
+    protocol = getattr(request, "request_version", "")
+    if protocol not in ("HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/3.0"):
+        protocol = "-"
+    target = origin.rstrip("/") + details["route"]
+    agent = " ".join(details[key] for key in ("browser", "major", "os", "device") if key in details)
+    return f'- - "{details["method"]} {target} {protocol}" {status} - "-" "{agent or "-"}"'
+
+
+def log_action(level, message, summary, request, details):
+    if request is None:
+        logger.log(level, message, extra={"alert": summary})
+        return
+    # An action can precede validation, a redirect or a later failure. Wait for
+    # the adapter to select the actual status before formatting its access line.
+    if not hasattr(request, "pending_logs"):
+        request.pending_logs = []
+    request.pending_logs.append((level, message, summary, details))
+
+
+def finish_request(request, status):
+    for level, message, summary, details in vars(request).pop("pending_logs", ()):
+        logger.log(level, message, extra=alert(summary, details, request, status))
+    diagnostic(request.path, status, request=request)
+
+
+def alert(summary, details, request, status):
+    context = {key: details[key] for key in ("client", "country", "language", "reason", "request_id") if key in details}
+    line = access_line(request, status, details) if details else ""
+    return {"alert": summary, "access_line": line, "alert_context": context}
 
 
 def event(name, actor=None, *, source="backend", request=None, **fields):
@@ -108,14 +126,14 @@ def event(name, actor=None, *, source="backend", request=None, **fields):
     if fields.get("method") in ("login", "google", "development_login"):
         summary += " · " + {"login": "email", "google": "Google", "development_login": "development"}[fields["method"]]
     if source == "backend" and re.fullmatch("[a-f0-9]{32}", str(fields.get("item_id", ""))):
-        summary += "\nPrinciple " + fields["item_id"]
+        summary += " · Principle " + fields["item_id"]
     if actor:
         fields.update(actor_id=actor["id"], actor_kind=actor["kind"])
     details = request_details(request)
     if details:
         fields["request"] = details
-    logger.info(json.dumps({"source": source, "event": name, **fields}, separators=(",", ":")),
-                extra=alert(summary, details))
+    message = json.dumps({"source": source, "event": name, **fields}, separators=(",", ":"))
+    log_action(logging.INFO, message, summary, request, details)
 
 
 def ui_event(data, actor, *, request=None):
@@ -153,26 +171,28 @@ def rejection(status, path="", *, request=None):
     summary = label.replace("_", " ").capitalize()
     if not details:
         summary += " · " + route
-    summary += f" · HTTP {status}"
-    logger.log(level, "%s status=%d operation=%s request=%s", label, status, route, json.dumps(details),
-               extra=alert(summary, details))
+    if not details or route == "auth/google/callback":
+        summary += f" · HTTP {status}"
+    message = f"{label} status={status} operation={route} request={json.dumps(details)}"
+    log_action(level, message, summary, request, details)
 
 
 def diagnostic(path, status, *, request=None):
     # Send request diagnostics only to an explicitly enabled DEBUG destination.
-    if status >= 400:
+    if status >= 300:
         return
     for handler in logger.handlers:
         if isinstance(handler, TelegramHandler) and handler.level == logging.DEBUG:
-            summary = f"Request · {operation(path)} · HTTP {status}"
+            summary = "Request" if request else f"Request · {operation(path)} · HTTP {status}"
             handler.handle(logger.makeRecord(logger.name, logging.DEBUG, "", 0, "", (), None,
-                                             extra=alert(summary, request_details(request))))
+                                             extra=alert(summary, request_details(request), request, status)))
 
 
 def failure(label, error, *, request=None):
     kind = type(error).__name__
     details = request_details(request)
-    logger.error("%s (%s) request=%s", label, kind, json.dumps(details), extra=alert(f"{label} · {kind}", details))
+    message = f"{label} ({kind}) request={json.dumps(details)}"
+    log_action(logging.ERROR, message, f"{label} · {kind}", request, details)
 
 
 def telegram_api(token, method, payload, timeout=2):
@@ -207,14 +227,19 @@ class TelegramHandler(logging.Handler):
         super().__init__(level)
         self.token = token
         self.chat = chat
-        self.label = f"{project} [{stage}]"
+        self.stage = stage
+        self.project = project
 
     def emit(self, record):
         try:
             icon = "🔴" if record.levelno >= logging.ERROR else "🟠" if record.levelno >= logging.WARNING else "🔵" if record.levelno >= logging.INFO else "⚪"
-            stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(record.created))
-            summary = getattr(record, "alert", "Application log · check server logs")
-            text = f"{icon} {self.label} · {record.levelname}\n{summary}\n{stamp}"
+            context = {"event": getattr(record, "alert", "Application log · check server logs"),
+                       **getattr(record, "alert_context", {}), "project": self.project,
+                       "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record.created))}
+            prefix = f"{icon} [{self.stage}] {record.levelname} app:"
+            line = getattr(record, "access_line", "")
+            metadata = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+            text = " ".join(filter(None, (prefix, line, metadata)))
             for part in message_parts(text.replace(self.token, "[REDACTED]")):
                 send_message(self.token, self.chat, part)
         except Exception:
