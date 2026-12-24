@@ -11,9 +11,14 @@ h1, h2, h3, h4, h5, h6,
 html { scrollbar-gutter: stable; }
 button, a { touch-action: manipulation; }
 [hidden] { display: none !important; }
-#cookie-alert { width: min(24rem, 100% - 2rem); max-height: calc(100% - 2rem); z-index: 1030; }
+body > #cookie-alert .btn-close { display: none; }
+body > #cookie-alert {
+  position: fixed; bottom: 1rem; right: 1rem;
+  width: min(24rem, 100% - 2rem); max-height: calc(100% - 2rem); z-index: 1030;
+}
 .wrap { padding-inline: 32px; }
-.site-header { min-height: 64px; }
+.site-header { min-height: 64px; --bs-navbar-nav-link-padding-x: 4px; }
+.social-links .btn { display: grid; place-items: center; width: 36px; height: 36px; font-size: 17px; }
 .site-header .navbar-collapse,
 .site-header .navbar-nav,
 #account-button { min-width: 0; }
@@ -153,6 +158,9 @@ form label span { font-size:10px; }
 .chat-panel-heading .btn-close { font-size: 12px; }
 
 @media (min-width: 992px) {
+  .site-header .navbar-collapse { min-width: max-content; }
+  .social-links { margin-inline: 6px 12px; max-width: 124px; }
+  .account-label { max-width: 72px; }
   .chat-column { display: none; min-width: 0; position: sticky; top: 16px; padding-top: 26px; }
   .chat-open .main-column { width: 66.666667%; max-width: none; margin-inline: 0; }
   .chat-open .chat-column { display: block; }

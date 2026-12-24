@@ -126,6 +126,11 @@ from app_config import config
 from memo.server import main
 
 config["site"]["brand_icon"] = "document"
+config["site"]["contact_socials"] = [
+    {"icon": "facebook", "url": "https://www.facebook.com/SampleOrg"},
+    {"icon": "telegram", "url": "https://t.me/SampleOrg"},
+    {"icon": "linkedin", "url": "https://www.linkedin.com/company/sample-org/"},
+]
 config["site"]["intro_image"] = "favicon.svg"
 config["site"]["github_url"] = "https://github.com/example/memo"
 config["site"]["author_url"] = "https://example.com/about"
@@ -169,7 +174,7 @@ main()
     ["refusal", "localStorage.setItem('memo-google-analytics', 'no'); localStorage.setItem('memo-microsoft-clarity', 'no')"],
   ]) {
     const context = await cdp.send("Target.createBrowserContext");
-    const tab = await cdp.page(url, context.browserContextId, `${mockAnalytics}
+    const tab = await cdp.page(name === "refusal" ? url + "/#privacy" : url, context.browserContextId, `${mockAnalytics}
       localStorage.setItem('memo-analytics', '${name === "GPC" ? "yes" : "no"}');
       localStorage.setItem('memo-google-analytics', 'yes');
       localStorage.setItem('memo-microsoft-clarity', 'yes');
@@ -189,6 +194,9 @@ main()
     assert.equal(await cdp.evaluate(tab, "window.__tags.length + window.__idle.length"), 0, name);
     assert.equal(await cdp.evaluate(tab, "document.querySelector('#analytics-choice').checked"), false, name);
     assert.equal(await cdp.evaluate(tab, "document.querySelector('#cookie-alert').hidden"), name !== "unavailable");
+    if (name === "refusal") {
+      assert.equal(await cdp.evaluate(tab, "document.querySelector('#privacy-dialog').getAttribute('aria-modal')"), "true", "direct privacy link");
+    }
     if (name === "GPC") {
       await cdp.evaluate(tab, "document.querySelector('#cookie-settings').click()");
       assert.equal(await cdp.evaluate(tab, "document.querySelector('#accept-cookies').disabled && document.querySelector('#cookie-status').checkVisibility()"), true);
@@ -263,9 +271,20 @@ main()
   assert.deepEqual(await cdp.evaluate(page, "window.__tags"), [["https://www.googletagmanager.com/gtag/js?id=G-123456ABCD", "low"]]);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.some(entry => entry[2]?.analytics_storage === 'granted')"), false);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.find(entry => entry[0] === 'config')[2].page_location === location.origin + location.pathname"), true);
+  assert.deepEqual(await cdp.evaluate(page, `[...document.querySelectorAll('header .social-links a.btn')]
+    .filter(a => a.checkVisibility() && getComputedStyle(a.querySelector('i'), '::before').content !== 'none')
+    .map(a => a.getAttribute('aria-label'))`), ["Facebook", "Telegram", "LinkedIn"]);
+  await clickPreference("cookie-privacy");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#privacy-dialog').checkVisibility() && !location.hash"), true);
+  await cdp.evaluate(page, "document.querySelector('#privacy-dialog .btn-close').click()");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "cookie-privacy");
   await clickPreference("decline-cookies");
   await cdp.evaluate(page, "window.__idle.shift()()");
   assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD'] && window.__tags.length === 1"), true);
+  await clickPreference("cookie-settings");
+  await clickPreference("analytics-choice");
+  await cdp.evaluate(page, "document.querySelector('#cookie-dialog .btn-close').click()");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#cookie-alert').hidden && !document.querySelector('#analytics-choice').checked"), true, "cancel restores saved choices");
   await clickPreference("cookie-settings");
   await clickPreference("analytics-choice");
   await clickPreference("microsoft-clarity-choice");
@@ -319,7 +338,7 @@ main()
       && performance.getEntriesByType('resource').every(entry => !entry.name.startsWith('http') || new URL(entry.name).origin === location.origin)
       && !performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/share.mjs'));
   })()`), true, "initial dependencies load locally and sharing waits for interaction");
-  for (const [button, dialog] of [["open-statistics", "statistics-dialog"], ["open-about", "about-dialog"]]) {
+  for (const [button, dialog] of [["open-statistics", "statistics-dialog"], ["open-about", "about-dialog"], ["open-privacy", "privacy-dialog"]]) {
     await cdp.evaluate(page, `document.querySelector('#${button}').click()`);
     await cdp.until(page, `document.querySelector('#${dialog}').getAttribute('aria-modal') === 'true'`, `open ${dialog} from header`);
     await cdp.evaluate(page, `document.querySelector('#${dialog} [data-bs-dismiss="modal"]').click()`);
@@ -411,6 +430,10 @@ main()
 
   await cdp.evaluate(page, `document.querySelector('#open-proposal').click(); document.querySelector('#proposal-title').value = 'Publish <img src=x onerror=alert(1)> progress reports.'; document.querySelector('#proposal-details').value = 'Keep it clear & public.'; document.querySelector('#proposal-form').requestSubmit();`);
   await cdp.until(page, "document.querySelector('#auth-dialog').classList.contains('show')", "sign-in required to propose");
+  await cdp.evaluate(page, "document.querySelector('#auth-privacy').click()");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#privacy-dialog').checkVisibility() && !document.querySelector('#auth-dialog').checkVisibility()"), true);
+  await cdp.evaluate(page, "document.querySelector('#privacy-dialog .btn-close').click()");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "auth-privacy");
   await cdp.evaluate(page, "document.querySelector('#auth-register').click(); document.querySelector('#auth-email').value = 'browser@example.test'; document.querySelector('#auth-password').value = 'a long browser test password'; document.querySelector('#auth-name').value = 'Browser tester'; document.querySelector('#auth-kind-human').checked = true; document.querySelector('#auth-form').requestSubmit();");
   await cdp.until(page, "document.querySelector('#auth-title').textContent === 'Confirm your email'", "email confirmation step");
   const code = await confirmationCode("browser@example.test");
@@ -464,7 +487,8 @@ main()
       .filter(control => control.checkVisibility())
       .map(control => control.getBoundingClientRect());
     const brand = navigation.querySelector('#brand-name');
-    return brand.getBoundingClientRect().right < controls[0].left &&
+    const socials = navigation.querySelector('.social-links').getBoundingClientRect();
+    return brand.getBoundingClientRect().right < socials.left && socials.right < controls[0].left &&
       label.clientWidth > 0 && label.clientWidth <= 110 && label.scrollWidth > label.clientWidth &&
       getComputedStyle(label).textOverflow === 'ellipsis' &&
       controls.every(control => control.top === controls[0].top && control.right <= right + 1);
@@ -551,13 +575,25 @@ main()
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page);
   await delay(100);
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
+  await cdp.evaluate(page, "document.querySelector('.navbar-toggler').click()");
+  await cdp.until(page, "document.querySelector('#header-menu').classList.contains('show')", "mobile header menu");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('header .social-links a').checkVisibility() && document.querySelector('#cookie-settings').checkVisibility()"), true);
   await clickPreference("cookie-settings");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#cookie-dialog').getAttribute('aria-modal')"), "true");
+  await clickPreference("cookie-privacy");
+  assert.equal(await cdp.evaluate(page, `(() => {
+    const body = document.querySelector('#privacy-dialog.show .modal-body');
+    return body.scrollHeight > body.clientHeight && document.querySelectorAll('.modal.show').length === 1;
+  })()`), true, "privacy scrolls in a single dialog on mobile");
+  await cdp.evaluate(page, "document.querySelector('#privacy-dialog .btn-close').click()");
   assert.equal(await cdp.evaluate(page, `(() => {
     const bounds = document.querySelector('#cookie-alert').getBoundingClientRect();
     return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
   })()`), true, "cookie preferences fit on mobile");
   await clickPreference("customize-cookies");
   assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "cookie-settings");
+  await cdp.evaluate(page, "document.querySelector('.navbar-toggler').click()");
+  await cdp.until(page, "!document.querySelector('#header-menu').checkVisibility()", "collapse mobile header menu");
   const mobileArtWidth = await cdp.evaluate(page, artWidth);
   assert.ok(mobileArtWidth > 0 && mobileArtWidth < desktopArtWidth);
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-card').getBoundingClientRect().bottom < window.innerHeight"), true, "leading proposal should be visible on mobile arrival");

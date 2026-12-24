@@ -208,7 +208,7 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `short_name` | Project name for saved shortcuts |
 | `brand_icon` | `document` by default. Select a folder under `static/branding/` |
 | `intro_image` | Optional SVG filename in that folder. Leave empty to hide the homepage illustration |
-| `contact_socials` | Verified public profiles shown in the footer and production JSON-LD `sameAs`. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
+| `contact_socials` | Verified public profiles shown as icon buttons in the header and production JSON-LD `sameAs`. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
 | `seo_title` | The page heading followed by the project name |
@@ -219,7 +219,7 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `proposal_button_label` | Propose a principle |
 | `about_intro` | An explanation of public reading and when sign-in is required |
 
-The **Cookie preferences** card and footer button control usage analytics,
+The **Cookie preferences** card and header button control usage analytics,
 Google Analytics and Microsoft Clarity separately. With no saved choices, usage
 analytics starts automatically. In production, configured Google Analytics loads
 once at low priority and Clarity loads during idle time with text masking.
@@ -489,7 +489,7 @@ retention, and costs before public traffic. See [docs/aws-plan.md](docs/aws-plan
 
 ## Participation history
 
-See [participation history and security records](docs/participation-history.md) for the upgrade order, retention, public reports and operator commands. Statistics offers daily, weekly and monthly CSV downloads. The privacy notice and optional analytics preference are in the footer
+See [participation history and security records](docs/participation-history.md) for the upgrade order, retention, public reports and operator commands. Statistics offers daily, weekly and monthly CSV downloads. Open the privacy notice and cookie preferences from the header
 
 ## Event logging and moderation
 

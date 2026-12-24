@@ -27,7 +27,7 @@ class PresentationTests(unittest.TestCase):
     def settings(self, **values):
         return load_config({"MEMO_DB": str(self.path / "test.sqlite3"), **values}, site_file=self.path / "unused.json")
 
-    def test_public_social_profiles_match_metadata_and_footer(self):
+    def test_public_social_profiles_match_metadata_and_header(self):
         site = dict(self.settings()["site"], public_url="https://example.org", mode="prod")
         profiles = {"telegram": "t.me/SampleOrg", "instagram": "www.instagram.com/sample.org/",
                     "facebook": "www.facebook.com/SampleOrg", "threads": "www.threads.com/@sample.org",
@@ -36,8 +36,15 @@ class PresentationTests(unittest.TestCase):
         page = render_html(self.template, dict(site, contact_socials=links))
         schema = json.loads(page.split('type="application/ld+json">')[1].split("</script>")[0])
         self.assertEqual(schema["sameAs"], [link["url"] for link in links])
-        for url in schema["sameAs"]:
-            self.assertEqual(page.count(f'href="{url}"'), 1)
+        self.assertNotIn("<footer", page)
+        header = page.split("</header>")[0].split("<header")[1]
+        self.assertIn('aria-label="Follow us"', header)
+        for link in links:
+            self.assertEqual(page.count(f'href="{link["url"]}"'), 1)
+            self.assertIn(f'href="{link["url"]}"', header)
+            self.assertIn(f'class="bi bi-{link["icon"]}"', header)
+        self.assertIn('id="open-privacy"', header)
+        self.assertIn('id="cookie-settings"', header)
         facebook = {"icon": "facebook", "url": "https://www.facebook.com/profile.php?id=123456789"}
         self.assertIn(f'href="{facebook["url"]}"', render_html(self.template, dict(site, contact_socials=[facebook])))
         facebook["url"] += "&tracking=1"

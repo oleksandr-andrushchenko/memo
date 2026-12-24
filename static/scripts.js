@@ -104,11 +104,13 @@ function toast(message, error = false) {
 }
 
 let usageEnabled = false;
+let privacyReturnTo;
 
 function setupCookiePreferences() {
   const banner = $("#cookie-alert");
   if (!banner) return;
   const settings = $("#cookie-settings");
+  const dialog = $("#cookie-dialog");
   const options = $("#cookie-options");
   const customize = $("#customize-cookies");
   const accept = $("#accept-cookies");
@@ -129,7 +131,7 @@ function setupCookiePreferences() {
   let gpc, googleState, replayState;
   let googleStarted = false;
   let replayScheduled = false;
-  let fromSettings = false;
+  let promptVisible = false;
   let applied = [];
 
   function loadTag(src) {
@@ -186,15 +188,6 @@ function setupCookiePreferences() {
     }
   }
 
-  function show(open, edit = false) {
-    banner.hidden = !open;
-    settings.setAttribute("aria-expanded", String(open));
-    options.hidden = !edit;
-    customize.textContent = gpc ? "Close" : edit ? "Save preferences" : "Customize";
-    if (!open && fromSettings) settings.focus({ preventScroll: true });
-    if (!open) fromSettings = false;
-  }
-
   function apply(values) {
     gpc = banner.hasAttribute("data-gpc") || navigator.globalPrivacyControl === true;
     const automatic = values?.every(value => value === null);
@@ -211,7 +204,10 @@ function setupCookiePreferences() {
     const stateFor = input => !input.checked ? "denied" : automatic ? "default" : "granted";
     if (measurementId) setGoogle(stateFor($("#google-analytics-choice")));
     if (clarityId) setReplay(stateFor($("#microsoft-clarity-choice")));
-    show(!gpc && !complete);
+    promptVisible = !gpc && !complete;
+    if (privacyReturnTo === dialog) return;
+    banner.hidden = !promptVisible;
+    closeModal("#cookie-dialog");
   }
 
   function restore() {
@@ -227,22 +223,31 @@ function setupCookiePreferences() {
     apply(values);
   }
 
-  settings.hidden = false;
-  settings.addEventListener("click", () => {
+  // The first-visit prompt and the preferences dialog share one set of controls.
+  function editPreferences() {
+    dialog.querySelector(".modal-dialog").append(banner);
+    banner.hidden = options.hidden = false;
+    customize.textContent = gpc ? "Close" : "Save preferences";
+    openModal("#cookie-dialog");
+    (gpc ? customize : choices[0]).focus({ preventScroll: true });
+  }
+
+  dialog.addEventListener("hidden.bs.modal", () => {
+    if (privacyReturnTo === dialog) return;
+    dialog.after(banner);
     choices.forEach((input, i) => { input.checked = applied[i]; });
-    fromSettings = banner.hidden || options.hidden;
-    show(fromSettings, fromSettings);
-    if (fromSettings) (gpc ? customize : choices[0]).focus({ preventScroll: true });
+    banner.hidden = !promptVisible;
+    options.hidden = true;
+    customize.textContent = "Customize";
+    const target = settings.offsetWidth ? settings : $(".navbar-toggler");
+    (promptVisible ? customize : target).focus({ preventScroll: true });
   });
-  $("#cookie-privacy").addEventListener("click", () => {
-    show(false);
-    $("#privacy").open = true;
-  });
+  settings.hidden = false;
+  settings.addEventListener("click", editPreferences);
   customize.addEventListener("click", () => {
-    if (gpc) return show(false);
-    if (!options.hidden) return save();
-    show(true, true);
-    choices[0].focus({ preventScroll: true });
+    if (options.hidden) return editPreferences();
+    if (gpc) return closeModal("#cookie-dialog");
+    save();
   });
   for (const button of [accept, decline]) {
     button.addEventListener("click", () => {
@@ -258,11 +263,31 @@ function setupCookiePreferences() {
 }
 setupCookiePreferences();
 
-function showPrivacy() {
-  if (location.hash === "#privacy") $("#privacy").open = true;
+// Temporarily leave sign-in or cookie settings without discarding edits.
+function showPrivacy(trigger) {
+  const previous = trigger?.closest(".modal");
+  if (previous) {
+    privacyReturnTo = previous;
+    closeModal("#" + previous.id);
+  }
+  $("#privacy-dialog").addEventListener("hidden.bs.modal", () => {
+    privacyReturnTo = null;
+    if (previous) openModal("#" + previous.id);
+    trigger?.focus({ preventScroll: true });
+  }, { once: true });
+  openModal("#privacy-dialog");
 }
-showPrivacy();
-window.addEventListener("hashchange", showPrivacy);
+for (const link of [$("#cookie-privacy"), $("#auth-privacy")]) {
+  link.addEventListener("click", event => {
+    event.preventDefault();
+    showPrivacy(link);
+  });
+}
+function openPrivacyHash() {
+  if (location.hash === "#privacy") showPrivacy();
+}
+openPrivacyHash();
+window.addEventListener("hashchange", openPrivacyHash);
 
 function recordUiEvent(event, fields = {}) {
   if (!usageEnabled) return;
@@ -691,7 +716,12 @@ function showSignIn() {
   authMode("signin");
   if (!desktopChat.matches && state.chatOpen) {
     $("#chat-drawer").addEventListener("hidden.bs.offcanvas", () => openModal("#auth-dialog"), { once: true });
-    $("#auth-dialog").addEventListener("hidden.bs.modal", () => toggleChat(true), { once: true });
+    function returnToChat() {
+      if (privacyReturnTo === $("#auth-dialog")) return;
+      $("#auth-dialog").removeEventListener("hidden.bs.modal", returnToChat);
+      toggleChat(true);
+    }
+    $("#auth-dialog").addEventListener("hidden.bs.modal", returnToChat);
     toggleChat(false);
   } else openModal("#auth-dialog");
 }
@@ -775,7 +805,9 @@ $("#sign-out").addEventListener("click", async () => {
 $("#auth-register").addEventListener("click", () => authMode("register"));
 $("#auth-forgot").addEventListener("click", () => authMode("forgot"));
 $("#auth-back").addEventListener("click", () => authMode("signin"));
-$("#auth-dialog").addEventListener("hidden.bs.modal", () => { $("#auth-password").value = ""; });
+$("#auth-dialog").addEventListener("hidden.bs.modal", () => {
+  if (privacyReturnTo !== $("#auth-dialog")) $("#auth-password").value = "";
+});
 $("#auth-resend").addEventListener("click", async () => {
   try { await api(state.authMode === "reset" ? "/api/auth/password/forgot" : "/api/auth/resend", "POST", { email: $("#auth-email").value }); toast("Check your email for a new code"); }
   catch (error) { $("#auth-error").textContent = error.message; }

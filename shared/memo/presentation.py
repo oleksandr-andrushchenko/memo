@@ -232,10 +232,15 @@ def render_metadata(site):
 def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=False, gpc=False):
     site = normalize_site(site)
     links = " ".join(
-        f'<a href="{html.escape(link["url"])}" target="_blank" rel="me noopener noreferrer">{link["name"]}</a>'
+        f'<a class="btn btn-outline-light btn-sm border-secondary" href="{html.escape(link["url"])}" '
+        f'target="_blank" rel="me noopener noreferrer" aria-label="{link["name"]}" title="{link["name"]}">'
+        f'<i class="bi bi-{link["icon"]}" aria-hidden="true"></i></a>'
         for link in site["contact_socials"]
     )
-    social_nav = f'<nav aria-label="Follow us" class="main-column d-flex flex-wrap gap-3 mb-3">{links}</nav>' if links else ""
+    social_nav = (
+        f'<div role="group" aria-label="Follow us" class="social-links d-flex flex-wrap gap-2 py-2 py-lg-0">{links}</div>'
+        if links else ""
+    )
     template = re.sub(r"(?<=<!-- contact-socials:start -->).*?(?=<!-- contact-socials:end -->)",
                       lambda _: social_nav, template, count=1, flags=re.DOTALL)
     if gpc:
