@@ -198,7 +198,7 @@ main()
       assert.equal(await cdp.evaluate(tab, "document.querySelector('#privacy-dialog').getAttribute('aria-modal')"), "true", "direct privacy link");
     }
     if (name === "GPC") {
-      await cdp.evaluate(tab, "document.querySelector('#cookie-settings').click()");
+      await cdp.evaluate(tab, "document.querySelector('#privacy-button').click(); document.querySelector('#cookie-settings').click()");
       assert.equal(await cdp.evaluate(tab, "document.querySelector('#accept-cookies').disabled && document.querySelector('#cookie-status').checkVisibility()"), true);
     }
     await cdp.send("Target.disposeBrowserContext", context);
@@ -266,18 +266,53 @@ main()
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, page);
     assert.equal(await cdp.evaluate(page, `${target}.matches(':hover') && getComputedStyle(${target}).textDecorationLine === 'none'`), true, `${selector} has no hover underline`);
   }
-  const clickPreference = id => cdp.evaluate(page, `document.getElementById('${id}').click()`);
+  const clickPreference = async id => {
+    if (id === "cookie-settings" || id === "open-privacy") {
+      await cdp.evaluate(page, "document.querySelector('#privacy-button').click()");
+      assert.equal(await cdp.evaluate(page, `document.getElementById('${id}').checkVisibility()`), true);
+    }
+    await cdp.evaluate(page, `document.getElementById('${id}').click()`);
+  };
+  const compactHeader = `[...document.querySelectorAll('header button:not(.dropdown-item)')]
+    .every(button => button.classList.contains('btn-sm') && (!button.checkVisibility() || button.offsetHeight <= 32))`;
+  assert.equal(await cdp.evaluate(page, compactHeader), true, "compact desktop header buttons");
+  assert.equal(await cdp.evaluate(page, `(() => {
+    const dot = document.querySelector('.status-label .rounded-circle');
+    const label = getComputedStyle(dot.parentElement);
+    return !document.querySelector('#parties') && dot.offsetWidth >= 6 && dot.offsetWidth === dot.offsetHeight
+      && dot.getAttribute('aria-hidden') === 'true' && label.animationName === 'none'
+      && label.backgroundColor === 'rgba(0, 0, 0, 0)';
+  })()`), true, "voting status text stays still on a transparent background");
+  for (const value of ["no-preference", "reduce"]) {
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] }, page);
+    assert.equal(await cdp.evaluate(page, "getComputedStyle(document.querySelector('.status-label .rounded-circle')).animationName"),
+      value === "reduce" ? "none" : "voting-pulse", "voting indicator respects motion preferences");
+  }
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] }, page);
   assert.equal(await cdp.evaluate(page, "window.__uiEvents.includes('proposal_opened') && document.querySelector('#cookie-alert').checkVisibility()"), true);
   assert.deepEqual(await cdp.evaluate(page, "window.__tags"), [["https://www.googletagmanager.com/gtag/js?id=G-123456ABCD", "low"]]);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.some(entry => entry[2]?.analytics_storage === 'granted')"), false);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.find(entry => entry[0] === 'config')[2].page_location === location.origin + location.pathname"), true);
-  assert.deepEqual(await cdp.evaluate(page, `[...document.querySelectorAll('header .social-links a.btn')]
+  const visibleProfiles = `[...document.querySelectorAll('header #follow-menu a.dropdown-item')]
     .filter(a => a.checkVisibility() && getComputedStyle(a.querySelector('i'), '::before').content !== 'none')
-    .map(a => a.getAttribute('aria-label'))`), ["Facebook", "Telegram", "LinkedIn"]);
+    .map(a => a.textContent.trim())`;
+  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), []);
+  await cdp.evaluate(page, "document.querySelector('#follow-button').focus()");
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 }, page);
+  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), ["Facebook", "Telegram", "LinkedIn"]);
+  assert.equal(await cdp.evaluate(page, "document.activeElement === document.querySelector('#follow-menu a')"), true);
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }, page);
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id === 'follow-button' && document.activeElement.getAttribute('aria-expanded') === 'false'"), true);
   await clickPreference("cookie-privacy");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#privacy-dialog').checkVisibility() && !location.hash"), true);
   await cdp.evaluate(page, "document.querySelector('#privacy-dialog .btn-close').click()");
   assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "cookie-privacy");
+  await clickPreference("cookie-settings");
+  await cdp.evaluate(page, "document.querySelector('#cookie-dialog .btn-close').click()");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "privacy-button", "return to menu even with the first-visit prompt");
+  await clickPreference("customize-cookies");
+  await cdp.evaluate(page, "document.querySelector('#cookie-dialog .btn-close').click()");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "customize-cookies", "return to prompt after customizing");
   await clickPreference("decline-cookies");
   await cdp.evaluate(page, "window.__idle.shift()()");
   assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD'] && window.__tags.length === 1"), true);
@@ -325,6 +360,12 @@ main()
   const desktopArtWidth = await cdp.evaluate(page, artWidth);
   assert.ok(desktopArtWidth > 0);
   assert.equal(intro.mutations, 0, "initial live data must not rewrite the heading or description");
+  assert.equal(await cdp.evaluate(page, "getComputedStyle(document.querySelector('#memo-purpose')).whiteSpace"), "pre-line", "preserve paragraph breaks in the introduction");
+  const votingFits = `(() => {
+    const line = document.querySelector('#voting-instructions');
+    return line.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(line).lineHeight)) && line.scrollWidth <= line.clientWidth;
+  })()`;
+  assert.equal(await cdp.evaluate(page, votingFits), true, "desktop voting instruction fits one line");
   intro.before.forEach((before, index) => {
     assert.equal(intro.after[index].text, before.text);
     assert.ok(Math.abs(intro.after[index].left - before.left) <= 1, "loading results must not shift the introduction sideways");
@@ -338,7 +379,11 @@ main()
       && performance.getEntriesByType('resource').every(entry => !entry.name.startsWith('http') || new URL(entry.name).origin === location.origin)
       && !performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/share.mjs'));
   })()`), true, "initial dependencies load locally and sharing waits for interaction");
-  for (const [button, dialog] of [["open-statistics", "statistics-dialog"], ["open-about", "about-dialog"], ["open-privacy", "privacy-dialog"]]) {
+  await clickPreference("open-privacy");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#privacy-dialog').checkVisibility() && !document.querySelector('#privacy-menu').checkVisibility()"), true);
+  await cdp.evaluate(page, "document.querySelector('#privacy-dialog .btn-close').click()");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "privacy-button");
+  for (const [button, dialog] of [["open-statistics", "statistics-dialog"], ["open-about", "about-dialog"]]) {
     await cdp.evaluate(page, `document.querySelector('#${button}').click()`);
     await cdp.until(page, `document.querySelector('#${dialog}').getAttribute('aria-modal') === 'true'`, `open ${dialog} from header`);
     await cdp.evaluate(page, `document.querySelector('#${dialog} [data-bs-dismiss="modal"]').click()`);
@@ -487,8 +532,7 @@ main()
       .filter(control => control.checkVisibility())
       .map(control => control.getBoundingClientRect());
     const brand = navigation.querySelector('#brand-name');
-    const socials = navigation.querySelector('.social-links').getBoundingClientRect();
-    return brand.getBoundingClientRect().right < socials.left && socials.right < controls[0].left &&
+    return brand.getBoundingClientRect().right < controls[0].left &&
       label.clientWidth > 0 && label.clientWidth <= 110 && label.scrollWidth > label.clientWidth &&
       getComputedStyle(label).textOverflow === 'ellipsis' &&
       controls.every(control => control.top === controls[0].top && control.right <= right + 1);
@@ -577,7 +621,13 @@ main()
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
   await cdp.evaluate(page, "document.querySelector('.navbar-toggler').click()");
   await cdp.until(page, "document.querySelector('#header-menu').classList.contains('show')", "mobile header menu");
-  assert.equal(await cdp.evaluate(page, "document.querySelector('header .social-links a').checkVisibility() && document.querySelector('#cookie-settings').checkVisibility()"), true);
+  assert.equal(await cdp.evaluate(page, compactHeader), true, "compact mobile header buttons");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#follow-button').checkVisibility() && document.querySelector('#privacy-button').checkVisibility() && !document.querySelector('#cookie-settings').checkVisibility()"), true);
+  await cdp.evaluate(page, "document.querySelector('#follow-button').click()");
+  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), ["Facebook", "Telegram", "LinkedIn"]);
+  assert.equal(await cdp.evaluate(page, "document.documentElement.scrollWidth <= innerWidth && document.querySelector('#follow-menu').getBoundingClientRect().bottom <= document.querySelector('#share-memo').getBoundingClientRect().top"), true, "mobile dropdown fits above Share");
+  await cdp.evaluate(page, "document.querySelector('#follow-button').click()");
+  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), []);
   await clickPreference("cookie-settings");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#cookie-dialog').getAttribute('aria-modal')"), "true");
   await clickPreference("cookie-privacy");
@@ -591,10 +641,11 @@ main()
     return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
   })()`), true, "cookie preferences fit on mobile");
   await clickPreference("customize-cookies");
-  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "cookie-settings");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "privacy-button");
   await cdp.evaluate(page, "document.querySelector('.navbar-toggler').click()");
   await cdp.until(page, "!document.querySelector('#header-menu').checkVisibility()", "collapse mobile header menu");
   const mobileArtWidth = await cdp.evaluate(page, artWidth);
+  assert.equal(await cdp.evaluate(page, votingFits), true, "mobile voting instruction fits one line");
   assert.ok(mobileArtWidth > 0 && mobileArtWidth < desktopArtWidth);
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-card').getBoundingClientRect().bottom < window.innerHeight"), true, "leading proposal should be visible on mobile arrival");
   assert.equal(await cdp.evaluate(page, "document.documentElement.scrollWidth <= window.innerWidth"), true, "mobile page must not overflow horizontally");

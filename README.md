@@ -193,7 +193,7 @@ want the JSON values to apply; explicit environment values take precedence. Know
 site keys are `question`, `title`, `purpose`, `party_a`, `party_b`, `due_date`,
 `considered_positions`, `proposal_color_bands`, `allow_multiple_votes`, `github_url`, `author_url`, `support_url`, and the copy and SEO settings below.
 `title` sets the main heading, `purpose` sets the description beneath it, and
-`party_a` and `party_b` set the names in the “Community + Organizers” line.
+`party_a` and `party_b` supply names for the default heading and description.
 An optional `question` takes precedence over `title` for the heading and browser
 title by default. `MEMO_QUESTION` is its environment override. These fields are
 rendered in the initial HTML
@@ -208,18 +208,18 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `short_name` | Project name for saved shortcuts |
 | `brand_icon` | `document` by default. Select a folder under `static/branding/` |
 | `intro_image` | Optional SVG filename in that folder. Leave empty to hide the homepage illustration |
-| `contact_socials` | Verified public profiles shown as icon buttons in the header and production JSON-LD `sameAs`. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
+| `contact_socials` | Verified public profiles appear in the header’s **Follow us** dropdown and production JSON-LD `sameAs`. The dropdown is hidden when the list is empty. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
 | `seo_title` | The page heading followed by the project name |
 | `clarity_project_id` | Disabled. Set the Microsoft Clarity project ID to enable masked recordings and heatmaps in production |
 | `google_analytics_id` | Disabled. Set a GA4 web stream ID such as `G-123456ABCD` to offer Google Analytics in production |
 | `seo_description` | The memo's `purpose` |
-| `voting_instructions` | Vote for the principles you want in the memorandum |
+| `voting_instructions` | Leave blank to show “Vote for as many principles as you like” or “Vote for one principle at a time” based on `allow_multiple_votes`. The About dialog explains the full rule |
 | `proposal_button_label` | Propose a principle |
 | `about_intro` | An explanation of public reading and when sign-in is required |
 
-The **Cookie preferences** card and header button control usage analytics,
+The cookie prompt and **Privacy & cookies** → **Cookie preferences** control usage analytics,
 Google Analytics and Microsoft Clarity separately. With no saved choices, usage
 analytics starts automatically. In production, configured Google Analytics loads
 once at low priority and Clarity loads during idle time with text masking.
@@ -489,7 +489,7 @@ retention, and costs before public traffic. See [docs/aws-plan.md](docs/aws-plan
 
 ## Participation history
 
-See [participation history and security records](docs/participation-history.md) for the upgrade order, retention, public reports and operator commands. Statistics offers daily, weekly and monthly CSV downloads. Open the privacy notice and cookie preferences from the header
+See [participation history and security records](docs/participation-history.md) for the upgrade order, retention, public reports and operator commands. Statistics offers daily, weekly and monthly CSV downloads. Open the privacy notice and cookie preferences from **Privacy & cookies** in the header
 
 ## Event logging and moderation
 

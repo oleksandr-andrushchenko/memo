@@ -26,7 +26,7 @@ Security events cover registration, confirmation, login, logout, profile changes
 
 Reports exclude records after 30 days. DynamoDB TTL deletion is asynchronous and may take additional days. The security table has no point-in-time recovery. SQLite removes expired records on subsequent writes. Development databases use local storage and should contain test data only
 
-Usage analytics starts on unless Global Privacy Control, a saved refusal or unavailable storage prevents it. The header’s Cookie preferences button lets visitors change browser interaction reporting independently of Google Analytics and Clarity. The browser stores these preferences locally. These requests omit cookies. Daily counts for each client dimension are stored independently of IP and identity in the application table. They count interactions, not unique people. The existing visitor counter uses its own cookie and hashed visitor identifier
+Usage analytics starts on unless Global Privacy Control, a saved refusal or unavailable storage prevents it. The Cookie preferences option under Privacy & cookies lets visitors change browser interaction reporting independently of Google Analytics and Clarity. The browser stores these preferences locally. These requests omit cookies. Daily counts for each client dimension are stored independently of IP and identity in the application table. They count interactions, not unique people. The existing visitor counter uses its own cookie and hashed visitor identifier
 
 ## Operator commands
 

@@ -132,6 +132,7 @@ function setupCookiePreferences() {
   let googleStarted = false;
   let replayScheduled = false;
   let promptVisible = false;
+  let editingFromPrompt = false;
   let applied = [];
 
   function loadTag(src) {
@@ -224,7 +225,8 @@ function setupCookiePreferences() {
   }
 
   // The first-visit prompt and the preferences dialog share one set of controls.
-  function editPreferences() {
+  function editPreferences(trigger) {
+    editingFromPrompt = trigger === customize;
     dialog.querySelector(".modal-dialog").append(banner);
     banner.hidden = options.hidden = false;
     customize.textContent = gpc ? "Close" : "Save preferences";
@@ -239,13 +241,13 @@ function setupCookiePreferences() {
     banner.hidden = !promptVisible;
     options.hidden = true;
     customize.textContent = "Customize";
-    const target = settings.offsetWidth ? settings : $(".navbar-toggler");
-    (promptVisible ? customize : target).focus({ preventScroll: true });
+    const target = editingFromPrompt && promptVisible ? customize : $("#privacy-button");
+    (target.offsetWidth ? target : $(".navbar-toggler")).focus({ preventScroll: true });
   });
   settings.hidden = false;
-  settings.addEventListener("click", editPreferences);
+  settings.addEventListener("click", () => editPreferences(settings));
   customize.addEventListener("click", () => {
-    if (options.hidden) return editPreferences();
+    if (options.hidden) return editPreferences(customize);
     if (gpc) return closeModal("#cookie-dialog");
     save();
   });
@@ -277,6 +279,7 @@ function showPrivacy(trigger) {
   }, { once: true });
   openModal("#privacy-dialog");
 }
+$("#open-privacy").addEventListener("click", () => showPrivacy($("#privacy-button")));
 for (const link of [$("#cookie-privacy"), $("#auth-privacy")]) {
   link.addEventListener("click", event => {
     event.preventDefault();

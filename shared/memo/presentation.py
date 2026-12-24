@@ -232,13 +232,18 @@ def render_metadata(site):
 def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=False, gpc=False):
     site = normalize_site(site)
     links = " ".join(
-        f'<a class="btn btn-outline-light btn-sm border-secondary" href="{html.escape(link["url"])}" '
-        f'target="_blank" rel="me noopener noreferrer" aria-label="{link["name"]}" title="{link["name"]}">'
-        f'<i class="bi bi-{link["icon"]}" aria-hidden="true"></i></a>'
+        f'<a class="dropdown-item d-flex align-items-center gap-2" href="{html.escape(link["url"])}" '
+        f'target="_blank" rel="me noopener noreferrer">'
+        f'<i class="bi bi-{link["icon"]}" aria-hidden="true"></i>{link["name"]}</a>'
         for link in site["contact_socials"]
     )
     social_nav = (
-        f'<div role="group" aria-label="Follow us" class="social-links d-flex flex-wrap gap-2 py-2 py-lg-0">{links}</div>'
+        '<div class="dropdown">'
+        '<button type="button" id="follow-button" class="btn btn-sm btn-outline-light border-secondary dropdown-toggle '
+        'd-inline-flex align-items-center justify-content-center gap-1 w-100" '
+        'data-bs-toggle="dropdown" aria-expanded="false" aria-controls="follow-menu">'
+        '<i class="bi bi-people d-lg-none d-xl-inline" aria-hidden="true"></i>Follow us</button>'
+        f'<div class="dropdown-menu shadow" id="follow-menu" aria-labelledby="follow-button">{links}</div></div>'
         if links else ""
     )
     template = re.sub(r"(?<=<!-- contact-socials:start -->).*?(?=<!-- contact-socials:end -->)",
@@ -254,28 +259,25 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         template = template.replace(
             "<!-- intro-art -->", '<img class="intro-art" src="/intro.svg" width="514" height="484" alt="">',
         )
-    vote_rule = (
-        "Each account can support more than one principle"
-        if site.get("allow_multiple_votes", True)
-        else "Each account can have one active vote. Withdraw it to support another principle"
-    )
+    multiple_votes = site.get("allow_multiple_votes", True)
     values = {
         "brand-name": site.get("project_name") or "Memo",
         "project-name": site.get("project_name") or "Memo",
         "tagline": site.get("tagline", ""),
         "memo-title": site["title"],
         "memo-purpose": site["purpose"],
-        "parties": f"{site['party_a']} + {site['party_b']}",
         "account-label": actor["name"] if actor else ("Sign in" if visit_recorded else "Account"),
-        "intro-voting-rule": vote_rule,
-        "voting-rule": vote_rule,
+        "voting-instructions": site.get("voting_instructions") or (
+            "Vote for as many principles as you like" if multiple_votes else "Vote for one principle at a time"
+        ),
+        "voting-rule": (
+            "Each account can support more than one principle" if multiple_votes
+            else "Each account can have one active vote. Withdraw it to support another principle"
+        ),
     }
-    for key in ("voting_instructions", "proposal_button_label", "about_intro"):
+    for key in ("proposal_button_label", "about_intro"):
         if site.get(key):
-            value = site[key]
-            if key == "voting_instructions" and not value.endswith((".", "!", "?", "…")):
-                value += "."
-            values[key.replace("_", "-")] = value
+            values[key.replace("_", "-")] = site[key]
     for element_id, value in values.items():
         pattern = rf'(<(?P<tag>h1|p|span)\b[^>]*\bid="{element_id}"[^>]*>).*?(</(?P=tag)>)'
         template, count = re.subn(pattern, lambda match: match[1] + html.escape(value) + match[3], template, count=1, flags=re.DOTALL)

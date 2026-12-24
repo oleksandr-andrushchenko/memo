@@ -38,20 +38,25 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(schema["sameAs"], [link["url"] for link in links])
         self.assertNotIn("<footer", page)
         header = page.split("</header>")[0].split("<header")[1]
-        self.assertIn('aria-label="Follow us"', header)
+        self.assertIn('aria-controls="follow-menu"', header)
+        self.assertIn('Follow us</button>', header)
+        menu = header.split('aria-labelledby="follow-button">')[1].split('</div>')[0]
         for link in links:
             self.assertEqual(page.count(f'href="{link["url"]}"'), 1)
-            self.assertIn(f'href="{link["url"]}"', header)
-            self.assertIn(f'class="bi bi-{link["icon"]}"', header)
-        self.assertIn('id="open-privacy"', header)
-        self.assertIn('id="cookie-settings"', header)
+            self.assertIn(f'href="{link["url"]}"', menu)
+            self.assertIn(f'class="bi bi-{link["icon"]}"', menu)
+        self.assertIn('Privacy &amp; cookies</button>', header)
+        privacy = header.split('aria-labelledby="privacy-button">')[1].split('</div>')[0]
+        self.assertIn('id="open-privacy"', privacy)
+        self.assertIn('id="cookie-settings"', privacy)
         facebook = {"icon": "facebook", "url": "https://www.facebook.com/profile.php?id=123456789"}
         self.assertIn(f'href="{facebook["url"]}"', render_html(self.template, dict(site, contact_socials=[facebook])))
         facebook["url"] += "&tracking=1"
         with self.assertRaisesRegex(ValueError, "contact_socials"):
             render_html(self.template, dict(site, contact_socials=[facebook]))
         cleared = render_html(page, site)
-        self.assertNotIn('aria-label="Follow us"', cleared)
+        self.assertNotIn("follow-button", cleared)
+        self.assertNotIn("follow-menu", cleared)
         self.assertNotIn("sameAs", cleared)
         for url in ("https://t.me/sample_bot", "https://t.me/+private", "https://t.me@evil.org/sample",
                     "http://t.me/sample", "https://t.me/sample?secret=1", "https://t.me/sample/42"):
@@ -98,7 +103,8 @@ class PresentationTests(unittest.TestCase):
             "question": "How should humans and AI live together?", "party_a": "Humans", "party_b": "AI",
         }))
         page = render_html(self.template, load_config({}, site_file)["site"])
-        self.assertIn('id="parties">Humans + AI</span>', page)
+        self.assertNotIn("Humans + AI", page)
+        self.assertIn('aria-hidden="true"></span>Living draft · Open for voting', page)
         self.assertIn('id="memo-title">How should humans and AI live together?</h1>', page)
         self.assertIn('property="og:site_name" content="Human–AI Memorandum"', page)
         self.assertIn("Our shared future. Our shared principles", page)
@@ -114,6 +120,8 @@ class PresentationTests(unittest.TestCase):
         rendered = render_html(self.template, site)
         self.assertIn(f'<h1 class="mb-0" id="memo-title">{site["title"]}</h1>', rendered)
         self.assertIn(f'id="memo-purpose">{site["purpose"]}</p>', rendered)
+        self.assertIn('id="voting-instructions">Vote for as many principles as you like</p>', rendered)
+        self.assertNotIn("Each account can support", rendered.split("</main>")[0])
         self.assertNotIn('>Memorandum between A and B<', rendered)
         self.assertEqual(render_html(rendered, site), rendered)
 
@@ -155,11 +163,7 @@ class PresentationTests(unittest.TestCase):
         self.assertIn('<meta property="og:url" content="https://memo.example/">', page)
         self.assertIn('name="robots" content="max-image-preview:large"', page)
         self.assertIn('id="memo-title">How should we care for the park?</h1>', page)
-        self.assertIn(
-            '<span id="voting-instructions">Choose the priorities you support.</span> '
-            '<span id="intro-voting-rule">Each account can support more than one principle</span>',
-            page,
-        )
+        self.assertIn('id="voting-instructions">Choose the priorities you support</p>', page)
         self.assertIn('id="proposal-button-label">Suggest a park improvement</span>', page)
         self.assertRegex(page, r'<p\b[^>]*\bid="about-intro"[^>]*>Read the plan &amp; share your feedback</p>')
 
@@ -239,10 +243,7 @@ class PresentationTests(unittest.TestCase):
         self.assertIn('id="support-form" class="d-grid" action="https://example.com/support?a=1&amp;b=2"', rendered)
         self.assertIn('id="account-label">Alex &amp; team</span>', rendered)
         self.assertNotRegex(rendered, r'id="sign-out"[^>]*\bhidden\b')
-        self.assertIn(
-            '<span id="intro-voting-rule">Each account can have one active vote. Withdraw it to support another principle</span>',
-            rendered,
-        )
+        self.assertIn('id="voting-instructions">Vote for one principle at a time</p>', rendered)
         self.assertRegex(rendered, r'<p\b[^>]*\bid="voting-rule"[^>]*>Each account can have one active vote\.')
         self.assertNotIn('id="ranking-description"', rendered)
         static = render_html(self.template, site)
