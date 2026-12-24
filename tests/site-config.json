@@ -2,6 +2,7 @@
   "title": "A test agreement. A shared discussion.",
   "party_a": "Test A",
   "party_b": "Test B",
+  "intro_image": "favicon.svg",
   "purpose": "An isolated fixture for local tests.",
   "support_url": "https://example.com/support"
 }

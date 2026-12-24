@@ -75,6 +75,7 @@ class ServiceTests(unittest.TestCase):
         with urllib.request.urlopen(web, timeout=10) as response:
             self.assertIn(b"Memo", response.read())
         for path, mime in (("/social.png", "image/png"), ("/favicon.svg", "image/svg+xml"),
+                           ("/intro.svg", "image/svg+xml"),
                            ("/site.webmanifest", "application/manifest+json"), ("/robots.txt", "text/plain")):
             with urllib.request.urlopen(web + path, timeout=10) as response:
                 self.assertEqual(response.headers.get_content_type(), mime)
