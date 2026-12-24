@@ -42,6 +42,8 @@ static/*
 !static/forms.mjs
 .emails/
 !static/branding/
+static/branding/*
+!static/branding/document/
 
 # Local MVP database, credentials, and browser test artifacts
 .local/

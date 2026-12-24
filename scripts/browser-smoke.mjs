@@ -125,7 +125,8 @@ try {
 from app_config import config
 from memo.server import main
 
-config["site"]["brand_icon"] = "human-ai"
+config["site"]["brand_icon"] = "document"
+config["site"]["intro_image"] = "favicon.svg"
 config["site"]["github_url"] = "https://github.com/example/memo"
 config["site"]["author_url"] = "https://example.com/about"
 config["site"]["proposal_color_bands"] = [{"count": 5, "color": color} for color in ("gold", "silver", "bronze")]

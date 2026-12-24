@@ -1,4 +1,4 @@
-"""Package only tracked browser assets; never copy local config or runtime data."""
+"""Package only allowlisted browser assets; never copy local config or runtime data."""
 
 import shutil
 import sys

@@ -206,7 +206,8 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | --- | --- |
 | `project_name` | Memo (header, About dialog, sharing and app name) |
 | `short_name` | Project name for saved shortcuts |
-| `brand_icon` | `document` when omitted. Select `human-ai` for the H+A icons and matching social artwork |
+| `brand_icon` | `document` by default. Select a folder under `static/branding/` |
+| `intro_image` | Optional SVG filename in that folder. Leave empty to hide the homepage illustration |
 | `contact_socials` | Verified public profiles shown in the footer and production JSON-LD `sameAs`. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
@@ -223,8 +224,14 @@ is separate from local usage analytics. The production site build reads the ID
 from the deployed API. Update the Lambda package and CloudFront policy before
 uploading the site, then verify a consenting visit in GA4 Realtime
 
-The header, manifest and link previews use the same artwork set from `static/branding/`
-The build publishes the SVG favicon, PNG icons and a 1200 × 630 PNG preview
+Only `static/branding/document/` is tracked. For custom branding, copy its files
+into `static/branding/site/` and replace the icons and 1200 × 630 social preview.
+Add an optional `intro.svg` and set `"brand_icon": "site"` and `"intro_image": "intro.svg"`
+in `shared/data.json`. Use letters, digits, underscores and hyphens for folder and file stems
+
+Keep a backup of the ignored files and provide them in the checkout that builds
+the site. Deploy the API configuration before building the site from its snapshot
+
 Principle links use fragments, so they share the homepage preview and sitemap entry
 
 The SEO title and description also appear in social sharing metadata. Production

@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <title>Human–AI Memorandum</title>
-  <rect width="64" height="64" rx="14" fill="#ffc107"/>
-  <path fill="#101318" fill-rule="evenodd" d="M6 17h6v12h7V17h6v30h-6V35h-7v12H6zm32 30 7.5-30h7L60 47h-6.5l-1.2-6H45l-1.2 6zm8.2-11.5h5L48.7 24z"/>
-  <path d="M33 26v12m-6-6h12" fill="none" stroke="#101318" stroke-width="4"/>
-</svg>

@@ -11,6 +11,9 @@
 __pycache__
 **/__pycache__
 *.pyc
+shared/data.json
+static/branding/*
+!static/branding/document/
 .site-build
 .code-build
 .tmp

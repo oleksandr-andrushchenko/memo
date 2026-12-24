@@ -3,6 +3,7 @@ import html
 import io
 import json
 import re
+import shutil
 import struct
 import tempfile
 import unittest
@@ -155,19 +156,26 @@ class PresentationTests(unittest.TestCase):
 
     def test_brand_and_crawl_files_follow_the_selected_site(self):
         source = self.path / "site.json"
+        custom = self.path / "static/branding/park"
+        shutil.copytree(ROOT / "static/branding/document", custom)
+        (custom / "trees.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        (custom / "favicon.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><title>Park</title></svg>')
         source.write_text(json.dumps({
-            "brand_icon": "human-ai", "project_name": "Human–AI Memorandum", "short_name": "Human–AI",
-            "social_image_alt": "Person & robot", "seo_description": "Safe </script> copy.",
+            "brand_icon": "park", "intro_image": "trees.svg", "project_name": "Park Council", "short_name": "Park",
+            "social_image_alt": "Trees & paths", "seo_description": "Safe </script> copy.",
         }))
         settings = load_config({"APP_STAGE": "prod", "PUBLIC_URL": "https://memo.example/index.html?x=1#top"}, source)
-        output = build(self.path / "site", settings=settings, snapshot={})
+        with patch("generate_site_build.ROOT", self.path), patch("generate_site_build.ASSETS", {}):
+            (self.path / "web-lambda").mkdir()
+            (self.path / "web-lambda/index.html").write_text(self.template)
+            output = build(self.path / "site", settings=settings, snapshot={})
         page = (output / "index.html").read_text()
-        self.assertIn('id="brand-name" class="text-truncate">Human–AI Memorandum</span>', page)
+        self.assertIn('id="brand-name" class="text-truncate">Park Council</span>', page)
         self.assertIn('src="/intro.svg" width="514" height="484" alt=""', page)
-        self.assertEqual((output / "intro.svg").read_bytes(), (ROOT / "static/branding/human-ai/intro.svg").read_bytes())
+        self.assertEqual((output / "intro.svg").read_bytes(), (custom / "trees.svg").read_bytes())
         self.assertIn('name="twitter:card" content="summary_large_image"', page)
         self.assertEqual(page.count('content="https://memo.example/social.png"'), 2)
-        self.assertEqual(page.count('content="Person &amp; robot"'), 2)
+        self.assertEqual(page.count('content="Trees &amp; paths"'), 2)
         schema = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', page)[1])
         self.assertEqual(schema["description"], "Safe </script> copy")
         self.assertEqual(schema["url"], "https://memo.example/")
@@ -176,20 +184,21 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(manifest["short_name"], schema["alternateName"])
         self.assertIn("Sitemap: https://memo.example/sitemap.xml", (output / "robots.txt").read_text())
         self.assertIn("<loc>https://memo.example/</loc>", (output / "sitemap.xml").read_text())
-        for brand in ("human-ai", "document"):
-            if brand == "document":
+        for brand in (custom, ROOT / "static/branding/document"):
+            if brand != custom:
                 build(output, settings=self.settings(), snapshot={})
                 self.assertNotIn("/intro.svg", (output / "index.html").read_text())
                 self.assertFalse((output / "intro.svg").exists())
                 self.assertFalse((output / "sitemap.xml").exists())
                 self.assertNotIn("Sitemap:", (output / "robots.txt").read_text())
-            self.assertEqual((output / "favicon.svg").read_bytes(), (ROOT / "static/branding" / brand / "favicon.svg").read_bytes())
+            self.assertEqual((output / "favicon.svg").read_bytes(), (brand / "favicon.svg").read_bytes())
             for filename, size in (("favicon-48", 48), ("apple-touch-icon", 180), ("icon-192", 192), ("icon-512", 512), ("social", 1200)):
                 png = (output / (filename + ".png")).read_bytes()
                 self.assertEqual(struct.unpack(">II", png[16:24]), (size, 630 if filename == "social" else size))
-        source.write_text('{"brand_icon":"../private"}')
-        with self.assertRaisesRegex(ValueError, "brand_icon"):
-            load_config({}, source)
+        for key, value in (("brand_icon", "../private"), ("intro_image", "../private.svg"), ("intro_image", "data.json")):
+            source.write_text(json.dumps({key: value}))
+            with self.assertRaisesRegex(ValueError, key):
+                load_config({}, source)
 
     def test_preview_uses_purpose_and_stays_out_of_search(self):
         settings = self.settings(APP_STAGE="dev", PUBLIC_URL="https://dev.example/", MEMO_PURPOSE="Agree on a park plan.")

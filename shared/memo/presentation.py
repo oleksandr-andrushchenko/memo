@@ -242,7 +242,7 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         template = template.replace('id="google-analytics" hidden', f'id="google-analytics" data-id="{site["google_analytics_id"]}"')
     if site.get("mode") == "prod" and site.get("clarity_project_id"):
         template = template.replace('id="microsoft-clarity" hidden', f'id="microsoft-clarity" data-id="{site["clarity_project_id"]}"')
-    if site.get("brand_icon") == "human-ai":
+    if site.get("intro_image"):
         template = template.replace(
             "<!-- intro-art -->", '<img class="intro-art" src="/intro.svg" width="514" height="484" alt="">',
         )

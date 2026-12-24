@@ -1,5 +1,7 @@
 """Public files shared by the HTTP server and the static release build."""
 
+import re
+
 ASSETS = {
     "/styles.css": ("static/styles.css", "text/css; charset=utf-8"),
     "/scripts.js": ("static/scripts.js", "text/javascript; charset=utf-8"),
@@ -37,12 +39,15 @@ for filename in VENDOR_FILES:
 
 def brand_assets(site):
     brand = site.get("brand_icon", "document")
-    if brand not in ("human-ai", "document"):
-        raise ValueError("Unknown brand_icon")
+    if not isinstance(brand, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", brand):
+        raise ValueError("Invalid brand_icon directory")
+    intro = site.get("intro_image", "")
+    if not isinstance(intro, str) or (intro and not re.fullmatch(r"[a-zA-Z0-9_-]+[.]svg", intro)):
+        raise ValueError("Invalid intro_image filename")
     assets = {
         "/" + name: (f"static/branding/{brand}/{name}", "image/svg+xml" if name.endswith(".svg") else "image/png")
         for name in ("favicon.svg", "favicon-48.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "social.png")
     }
-    if brand == "human-ai":
-        assets["/intro.svg"] = ("static/branding/human-ai/intro.svg", "image/svg+xml")
+    if intro:
+        assets["/intro.svg"] = (f"static/branding/{brand}/{intro}", "image/svg+xml")
     return assets

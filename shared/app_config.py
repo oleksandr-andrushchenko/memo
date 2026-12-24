@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from memo.assets import brand_assets
 from memo.presentation import normalize_site
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,8 +35,7 @@ def load_config(environ=None, site_file=None):
         if not isinstance(site[key], str):
             raise ValueError(f"{key} must be text")
         site[key] = site[key].strip()
-    if site["brand_icon"] not in ("document", "human-ai"):
-        raise ValueError("Unknown brand_icon")
+    brand_assets(site)
     due_date = site["due_date"]
     if due_date is not None:
         try:
