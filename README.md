@@ -212,17 +212,25 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
 | `seo_title` | The page heading followed by the project name |
-| `clarity_project_id` | Disabled. Set the Microsoft Clarity project ID to offer a separate opt-in for masked session recordings in production |
+| `clarity_project_id` | Disabled. Set the Microsoft Clarity project ID to enable masked recordings and heatmaps in production |
 | `google_analytics_id` | Disabled. Set a GA4 web stream ID such as `G-123456ABCD` to offer Google Analytics in production |
 | `seo_description` | The memo's `purpose` |
 | `voting_instructions` | Vote for the principles you want in the memorandum |
 | `proposal_button_label` | Propose a principle |
 | `about_intro` | An explanation of public reading and when sign-in is required |
 
-Google Analytics loads only after a visitor opts in under Privacy. This choice
-is separate from local usage analytics. The production site build reads the ID
-from the deployed API. Update the Lambda package and CloudFront policy before
-uploading the site, then verify a consenting visit in GA4 Realtime
+The **Cookie preferences** card and footer button control usage analytics,
+Google Analytics and Microsoft Clarity separately. With no saved choices, usage
+analytics starts automatically. In production, configured Google Analytics loads
+once at low priority and Clarity loads during idle time with text masking.
+Automatic loading sends no affirmative consent signal. Advertising remains disabled
+
+The browser keeps the existing `memo-analytics`, `memo-google-analytics` and
+`memo-microsoft-clarity` preferences. Saved refusals remain in effect. If a
+service is added after a choice, it stays off until selected. Global Privacy
+Control overrides saved choices. Unreadable storage disables automatic loading.
+Review default collection before release. Update the Lambda package and
+CloudFront policy before uploading the site
 
 Only `static/branding/document/` is tracked. For custom branding, copy its files
 into `static/branding/site/` and replace the icons and 1200 × 630 social preview.

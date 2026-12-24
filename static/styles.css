@@ -11,6 +11,7 @@ h1, h2, h3, h4, h5, h6,
 html { scrollbar-gutter: stable; }
 button, a { touch-action: manipulation; }
 [hidden] { display: none !important; }
+#cookie-alert { width: min(24rem, 100% - 2rem); max-height: calc(100% - 2rem); z-index: 1030; }
 .wrap { padding-inline: 32px; }
 .site-header { min-height: 64px; }
 .site-header .navbar-collapse,

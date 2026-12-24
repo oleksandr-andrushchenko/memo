@@ -142,13 +142,11 @@ main()
   const socket = new WebSocket(websocketURL);
   await new Promise((resolveOpen, reject) => { socket.addEventListener("open", resolveOpen, { once: true }); socket.addEventListener("error", reject, { once: true }); });
   cdp = new DevTools(socket);
-  const page = await cdp.page(url, undefined, `
-    const originalFetch = window.fetch.bind(window);
-    window.__requestedViews = [];
-    window.__usedCursor = false;
-    window.__uiEvents = [];
+  const mockAnalytics = `
     // Simulate production markup before the deferred module runs. Never fetch the tag.
     window.__tags = [];
+    window.__idle = [];
+    window.requestIdleCallback = callback => window.__idle.push(callback);
     document.addEventListener('readystatechange', () => {
       if (document.readyState !== 'interactive') return;
       const analytics = document.querySelector('#google-analytics');
@@ -159,10 +157,50 @@ main()
       clarity.hidden = false;
       const append = document.head.append.bind(document.head);
       document.head.append = node => {
-        if (node.src?.startsWith('https://www.googletagmanager.com/') || node.src?.startsWith('https://www.clarity.ms/')) window.__tags.push(node.src);
+        if (node.src?.startsWith('https://www.googletagmanager.com/') || node.src?.startsWith('https://www.clarity.ms/')) window.__tags.push([node.src, node.fetchPriority]);
         else append(node);
       };
     });
+  `;
+  for (const [name, setup] of [
+    ["automatic", "localStorage.clear()"],
+    ["GPC", "Object.defineProperty(navigator, 'globalPrivacyControl', { value: true })"],
+    ["unavailable", "Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } })"],
+    ["refusal", "localStorage.setItem('memo-google-analytics', 'no'); localStorage.setItem('memo-microsoft-clarity', 'no')"],
+  ]) {
+    const context = await cdp.send("Target.createBrowserContext");
+    const tab = await cdp.page(url, context.browserContextId, `${mockAnalytics}
+      localStorage.setItem('memo-analytics', '${name === "GPC" ? "yes" : "no"}');
+      localStorage.setItem('memo-google-analytics', 'yes');
+      localStorage.setItem('memo-microsoft-clarity', 'yes');
+      ${setup};
+    `);
+    await cdp.until(tab, "document.querySelector('#cookie-settings')?.hidden === false", name);
+    if (name === "automatic") {
+      await cdp.evaluate(tab, "window.__idle.shift()()");
+      assert.equal(await cdp.evaluate(tab, "window.__tags.length === 2 && !window.clarity.q && localStorage.length === 0"), true);
+      await cdp.evaluate(tab, "document.querySelector('#customize-cookies').click()");
+      assert.equal(await cdp.evaluate(tab, "document.activeElement.id"), "analytics-choice");
+      await cdp.evaluate(tab, "document.querySelector('#decline-cookies').click()");
+      assert.equal(await cdp.evaluate(tab, "window.clarity.q.at(-1)[0]"), "stop");
+      await cdp.send("Target.disposeBrowserContext", context);
+      continue;
+    }
+    assert.equal(await cdp.evaluate(tab, "window.__tags.length + window.__idle.length"), 0, name);
+    assert.equal(await cdp.evaluate(tab, "document.querySelector('#analytics-choice').checked"), false, name);
+    assert.equal(await cdp.evaluate(tab, "document.querySelector('#cookie-alert').hidden"), name !== "unavailable");
+    if (name === "GPC") {
+      await cdp.evaluate(tab, "document.querySelector('#cookie-settings').click()");
+      assert.equal(await cdp.evaluate(tab, "document.querySelector('#accept-cookies').disabled && document.querySelector('#cookie-status').checkVisibility()"), true);
+    }
+    await cdp.send("Target.disposeBrowserContext", context);
+  }
+  const page = await cdp.page(url, undefined, `
+    const originalFetch = window.fetch.bind(window);
+    window.__requestedViews = [];
+    window.__usedCursor = false;
+    window.__uiEvents = [];
+    ${mockAnalytics}
     window.__writeIndicators = [];
     let held = false;
     const gate = new Promise(resolve => { window.__releaseResults = resolve; });
@@ -220,26 +258,37 @@ main()
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, page);
     assert.equal(await cdp.evaluate(page, `${target}.matches(':hover') && getComputedStyle(${target}).textDecorationLine === 'none'`), true, `${selector} has no hover underline`);
   }
-  assert.equal(await cdp.evaluate(page, "window.__uiEvents.length === 0 && !document.querySelector('#analytics-choice').checked"), true);
-  await cdp.evaluate(page, "document.querySelector('#analytics-choice').click()");
-  assert.equal(await cdp.evaluate(page, "window.__tags.length"), 0);
-  const toggleGoogle = "document.querySelector('#google-analytics-choice').click()";
-  await cdp.evaluate(page, toggleGoogle);
-  assert.deepEqual(await cdp.evaluate(page, "window.__tags"), ["https://www.googletagmanager.com/gtag/js?id=G-123456ABCD"]);
+  const clickPreference = id => cdp.evaluate(page, `document.getElementById('${id}').click()`);
+  assert.equal(await cdp.evaluate(page, "window.__uiEvents.includes('proposal_opened') && document.querySelector('#cookie-alert').checkVisibility()"), true);
+  assert.deepEqual(await cdp.evaluate(page, "window.__tags"), [["https://www.googletagmanager.com/gtag/js?id=G-123456ABCD", "low"]]);
+  assert.equal(await cdp.evaluate(page, "window.dataLayer.some(entry => entry[2]?.analytics_storage === 'granted')"), false);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.find(entry => entry[0] === 'config')[2].page_location === location.origin + location.pathname"), true);
-  await cdp.evaluate(page, toggleGoogle);
+  await clickPreference("decline-cookies");
+  await cdp.evaluate(page, "window.__idle.shift()()");
+  assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD'] && window.__tags.length === 1"), true);
+  await clickPreference("cookie-settings");
+  await clickPreference("analytics-choice");
+  await clickPreference("microsoft-clarity-choice");
+  await clickPreference("customize-cookies");
+  await cdp.evaluate(page, "window.__idle.shift()()");
   assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD']"), true);
-  await cdp.evaluate(page, toggleGoogle);
-  assert.equal(await cdp.evaluate(page, "window.__tags.length"), 1);
-  await cdp.evaluate(page, toggleGoogle);
-  const toggleClarity = "document.querySelector('#microsoft-clarity-choice').click()";
-  await cdp.evaluate(page, toggleClarity);
-  assert.equal(await cdp.evaluate(page, "window.__tags[1]"), "https://www.clarity.ms/tag/abc123");
+  assert.deepEqual(await cdp.evaluate(page, "window.__tags[1]"), ["https://www.clarity.ms/tag/abc123", "low"]);
   assert.deepEqual(await cdp.evaluate(page, "window.clarity.q[0][1]"), { analytics_Storage: "granted", ad_Storage: "denied" });
-  await cdp.evaluate(page, toggleClarity);
+  await cdp.evaluate(page, `
+    localStorage.setItem('memo-microsoft-clarity', 'no');
+    dispatchEvent(new StorageEvent('storage', { key: 'memo-microsoft-clarity' }));
+  `);
   assert.equal(await cdp.evaluate(page, "window.clarity.q[1][1].analytics_Storage"), "denied");
-  assert.equal(await cdp.evaluate(page, "window.clarity.q[2][0]"), "stop");
+  assert.equal(await cdp.evaluate(page, "window.clarity.q.at(-1)[0]"), "stop");
+  await clickPreference("cookie-settings");
+  await clickPreference("accept-cookies");
   assert.equal(await cdp.evaluate(page, "window.__tags.length"), 2);
+  assert.equal(await cdp.evaluate(page, "window.dataLayer.filter(entry => entry[0] === 'config').length"), 1);
+  await cdp.evaluate(page, `
+    localStorage.setItem('memo-google-analytics', 'no');
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  `);
+  assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD']"), true);
   const initialVotes = await cdp.evaluate(page, "Number(document.querySelector('#stat-votes').textContent)");
   assert.ok(initialVotes > 0, "initial HTML must contain vote statistics");
   await cdp.evaluate(page, "window.__releaseResults()");
@@ -497,9 +546,18 @@ main()
   await mkdir(screenshotDirectory, { recursive: true });
   let screenshot = await cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true }, page);
   await writeFile(join(screenshotDirectory, "preview-desktop.png"), Buffer.from(screenshot.data, "base64"));
+  // Close desktop chat before it becomes a focus-trapping mobile drawer.
+  await cdp.evaluate(page, "document.querySelector('#close-chat').click()");
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page);
   await delay(100);
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
+  await clickPreference("cookie-settings");
+  assert.equal(await cdp.evaluate(page, `(() => {
+    const bounds = document.querySelector('#cookie-alert').getBoundingClientRect();
+    return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+  })()`), true, "cookie preferences fit on mobile");
+  await clickPreference("customize-cookies");
+  assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "cookie-settings");
   const mobileArtWidth = await cdp.evaluate(page, artWidth);
   assert.ok(mobileArtWidth > 0 && mobileArtWidth < desktopArtWidth);
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-card').getBoundingClientRect().bottom < window.innerHeight"), true, "leading proposal should be visible on mobile arrival");
@@ -529,7 +587,7 @@ main()
     assert.ok(events.includes(event), "missing UI event " + event);
   }
   assert.deepEqual(cdp.exceptions, [], "browser must have no uncaught JavaScript errors");
-  console.log("Browser checks passed: proposals, safe text rendering, votes, withdrawal, sharing, profile, chat, account confirmation, automatic action continuation, shared browser/API identity, and mobile layout.");
+  console.log("Browser checks passed: cookie preferences, proposals, safe text rendering, votes, withdrawal, sharing, profile, chat, account confirmation, automatic action continuation, shared browser/API identity, and mobile layout.");
   console.log("Screenshots: .local/preview-desktop.png and .local/preview-mobile.png");
 } catch (error) {
   console.error(error.message);

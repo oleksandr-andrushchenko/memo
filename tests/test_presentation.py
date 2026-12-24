@@ -55,11 +55,13 @@ class PresentationTests(unittest.TestCase):
         site = self.settings()["site"]
         marker = 'id="microsoft-clarity" data-id='
         self.assertNotIn(marker, render_html(self.template, {**site, "mode": "prod"}))
+        self.assertNotIn("data-clarity-mask", render_html(self.template, {**site, "mode": "prod"}))
         site["clarity_project_id"] = "abc123"
         for mode in ("local", "test", "dev"):
             self.assertNotIn(marker, render_html(self.template, {**site, "mode": mode}))
         page = render_html(self.template, {**site, "mode": "prod"})
         self.assertIn(f'{marker}"abc123"', page)
+        self.assertIn('<body data-clarity-mask="true"', page)
         self.assertNotIn('id="google-analytics" data-id=', page)
         for invalid in (None, "abc/123", 'abc"><script>'):
             with self.assertRaisesRegex(ValueError, "clarity_project_id"):

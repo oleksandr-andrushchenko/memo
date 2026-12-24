@@ -103,34 +103,55 @@ function toast(message, error = false) {
   else { notice.classList.add("show"); toastTimer = setTimeout(() => { notice.hidden = true; }, 5500); }
 }
 
-const analyticsChoice = $("#analytics-choice");
-try { analyticsChoice.checked = localStorage.getItem("memo-analytics") === "yes"; } catch {}
-analyticsChoice.disabled = false;
-analyticsChoice.addEventListener("change", () => {
-  try { localStorage.setItem("memo-analytics", analyticsChoice.checked ? "yes" : "no"); }
-  catch { toast("This choice applies to this page only"); }
-});
-window.addEventListener("storage", (event) => {
-  if (event.key === "memo-analytics" || event.key === null) analyticsChoice.checked = event.newValue === "yes";
-});
+let usageEnabled = false;
 
-const measurementId = $("#google-analytics")?.dataset.id;
-if (measurementId) {
-  let started = false;
-  function gtag() { window.dataLayer.push(arguments); }
+function setupCookiePreferences() {
+  const banner = $("#cookie-alert");
+  if (!banner) return;
+  const settings = $("#cookie-settings");
+  const options = $("#cookie-options");
+  const customize = $("#customize-cookies");
+  const accept = $("#accept-cookies");
+  const decline = $("#decline-cookies");
+  const message = $("#cookie-status");
+  const measurementId = $("#google-analytics").dataset.id;
+  const clarityId = $("#microsoft-clarity").dataset.id;
+  const choices = [$("#analytics-choice")];
+  if (measurementId) {
+    choices.push($("#google-analytics-choice"));
+    $("#google-default").hidden = $("#google-disclosure").hidden = false;
+  }
+  if (clarityId) {
+    choices.push($("#microsoft-clarity-choice"));
+    $("#clarity-default").hidden = $("#clarity-disclosure").hidden = false;
+  }
+  const keys = choices.map(input => "memo-" + input.id.replace("-choice", ""));
+  let gpc, googleState, replayState;
+  let googleStarted = false;
+  let replayScheduled = false;
+  let fromSettings = false;
+  let applied = [];
 
-  function applyConsent(allow) {
-    window["ga-disable-" + measurementId] = !allow;
-    if (started) {
-      gtag("consent", "update", { analytics_storage: allow ? "granted" : "denied" });
-      return;
-    }
-    if (!allow) return;
-    started = true;
-    window.dataLayer = window.dataLayer || [];
-    gtag("consent", "default", {
-      analytics_storage: "granted", ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied",
-    });
+  function loadTag(src) {
+    const tag = document.createElement("script");
+    tag.async = true;
+    tag.fetchPriority = "low";
+    tag.src = src;
+    document.head.append(tag);
+  }
+
+  function setGoogle(next) {
+    if (googleState === next) return;
+    googleState = next;
+    window["ga-disable-" + measurementId] = next === "denied";
+    window.dataLayer ||= [];
+    function gtag() { window.dataLayer.push(arguments); }
+    const consent = { ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied" };
+    // Default loading is not an affirmative grant.
+    if (next !== "default") consent.analytics_storage = next;
+    gtag("consent", googleStarted ? "update" : "default", consent);
+    if (next === "denied" || googleStarted) return;
+    googleStarted = true;
     gtag("js", new Date());
     gtag("config", measurementId, {
       page_location: location.origin + location.pathname,
@@ -138,54 +159,104 @@ if (measurementId) {
       allow_google_signals: false,
       allow_ad_personalization_signals: false,
     });
-    const tag = document.createElement("script");
-    tag.async = true;
-    tag.src = "https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(measurementId);
-    document.head.append(tag);
+    loadTag("https://www.googletagmanager.com/gtag/js?id=" + encodeURIComponent(measurementId));
   }
 
-  bindAnalyticsChoice("google-analytics", applyConsent);
-}
-
-const clarityId = $("#microsoft-clarity")?.dataset.id;
-if (clarityId) {
-  bindAnalyticsChoice("microsoft-clarity", (allow) => {
-    const consent = { analytics_Storage: allow ? "granted" : "denied", ad_Storage: "denied" };
-    if (window.clarity) {
-      window.clarity("consentv2", consent);
-      window.clarity(allow ? "start" : "stop");
-      return;
-    }
-    if (!allow) return;
+  function startReplay() {
+    replayScheduled = false;
+    if (replayState === "denied") return;
     window.clarity = function () { (window.clarity.q ||= []).push(arguments); };
-    window.clarity("consentv2", consent);
-    const tag = document.createElement("script");
-    tag.async = true;
-    tag.src = "https://www.clarity.ms/tag/" + encodeURIComponent(clarityId);
-    document.head.append(tag);
-  });
-}
-
-function bindAnalyticsChoice(id, onConsent) {
-  const choice = document.getElementById(id + "-choice");
-  const key = "memo-" + id;
-  function applyConsent(allow) {
-    choice.checked = allow;
-    onConsent(allow);
+    if (replayState === "granted") window.clarity("consentv2", { analytics_Storage: "granted", ad_Storage: "denied" });
+    loadTag("https://www.clarity.ms/tag/" + encodeURIComponent(clarityId));
   }
-  let saved;
-  try { saved = localStorage.getItem(key); } catch {}
-  applyConsent(saved === "yes");
-  choice.disabled = false;
-  choice.addEventListener("change", () => {
-    try { localStorage.setItem(key, choice.checked ? "yes" : "no"); }
+
+  function setReplay(next) {
+    if (replayState === next) return;
+    replayState = next;
+    if (window.clarity) {
+      if (next !== "default") window.clarity("consentv2", { analytics_Storage: next, ad_Storage: "denied" });
+      if (next === "denied") {
+        window.clarity("consent", false);
+        window.clarity("stop");
+      } else if (next === "granted") window.clarity("start");
+    } else if (next !== "denied" && !replayScheduled) {
+      replayScheduled = true;
+      if (window.requestIdleCallback) window.requestIdleCallback(startReplay, { timeout: 3000 });
+      else setTimeout(startReplay, 1000);
+    }
+  }
+
+  function show(open, edit = false) {
+    banner.hidden = !open;
+    settings.setAttribute("aria-expanded", String(open));
+    options.hidden = !edit;
+    customize.textContent = gpc ? "Close" : edit ? "Save preferences" : "Customize";
+    if (!open && fromSettings) settings.focus({ preventScroll: true });
+    if (!open) fromSettings = false;
+  }
+
+  function apply(values) {
+    gpc = banner.hasAttribute("data-gpc") || navigator.globalPrivacyControl === true;
+    const automatic = values?.every(value => value === null);
+    const complete = values?.every(value => value === "yes" || value === "no");
+    choices.forEach((input, i) => {
+      input.disabled = gpc;
+      input.checked = !gpc && (automatic || values?.[i] === "yes");
+    });
+    applied = choices.map(input => input.checked);
+    accept.disabled = decline.disabled = gpc;
+    message.hidden = !gpc && Boolean(values);
+    message.textContent = gpc ? "Global Privacy Control is on. Optional services are off" : "Storage is unavailable. Optional services are off until you choose";
+    usageEnabled = $("#analytics-choice").checked;
+    const stateFor = input => !input.checked ? "denied" : automatic ? "default" : "granted";
+    if (measurementId) setGoogle(stateFor($("#google-analytics-choice")));
+    if (clarityId) setReplay(stateFor($("#microsoft-clarity-choice")));
+    show(!gpc && !complete);
+  }
+
+  function restore() {
+    let values;
+    try { values = keys.map(key => localStorage.getItem(key)); } catch {}
+    apply(values);
+  }
+
+  function save() {
+    const values = choices.map(input => input.checked ? "yes" : "no");
+    try { keys.forEach((key, i) => localStorage.setItem(key, values[i])); }
     catch { toast("This choice applies to this page only"); }
-    applyConsent(choice.checked);
+    apply(values);
+  }
+
+  settings.hidden = false;
+  settings.addEventListener("click", () => {
+    choices.forEach((input, i) => { input.checked = applied[i]; });
+    fromSettings = banner.hidden || options.hidden;
+    show(fromSettings, fromSettings);
+    if (fromSettings) (gpc ? customize : choices[0]).focus({ preventScroll: true });
   });
-  window.addEventListener("storage", (event) => {
-    if (event.key === key || event.key === null) applyConsent(event.newValue === "yes");
+  $("#cookie-privacy").addEventListener("click", () => {
+    show(false);
+    $("#privacy").open = true;
   });
+  customize.addEventListener("click", () => {
+    if (gpc) return show(false);
+    if (!options.hidden) return save();
+    show(true, true);
+    choices[0].focus({ preventScroll: true });
+  });
+  for (const button of [accept, decline]) {
+    button.addEventListener("click", () => {
+      for (const input of choices) input.checked = button === accept;
+      save();
+    });
+  }
+  window.addEventListener("storage", event => {
+    if (event.key === null || keys.includes(event.key)) restore();
+  });
+  window.addEventListener("pageshow", event => { if (event.persisted) restore(); });
+  restore();
 }
+setupCookiePreferences();
 
 function showPrivacy() {
   if (location.hash === "#privacy") $("#privacy").open = true;
@@ -194,7 +265,7 @@ showPrivacy();
 window.addEventListener("hashchange", showPrivacy);
 
 function recordUiEvent(event, fields = {}) {
-  if (!analyticsChoice.checked) return;
+  if (!usageEnabled) return;
   void fetch("/api/ui-events", {
     method: "POST", keepalive: true, credentials: "omit",
     headers: { "Content-Type": "application/json", "X-Memo-Request": "1", "X-Memo-Analytics": "1" },

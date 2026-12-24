@@ -229,7 +229,7 @@ def render_metadata(site):
     return "\n  " + "\n  ".join(tags) + "\n  "
 
 
-def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=False):
+def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=False, gpc=False):
     site = normalize_site(site)
     links = " ".join(
         f'<a href="{html.escape(link["url"])}" target="_blank" rel="me noopener noreferrer">{link["name"]}</a>'
@@ -238,9 +238,12 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
     social_nav = f'<nav aria-label="Follow us" class="main-column d-flex flex-wrap gap-3 mb-3">{links}</nav>' if links else ""
     template = re.sub(r"(?<=<!-- contact-socials:start -->).*?(?=<!-- contact-socials:end -->)",
                       lambda _: social_nav, template, count=1, flags=re.DOTALL)
+    if gpc:
+        template = template.replace('id="cookie-alert"', 'id="cookie-alert" data-gpc')
     if site.get("mode") == "prod" and site.get("google_analytics_id"):
         template = template.replace('id="google-analytics" hidden', f'id="google-analytics" data-id="{site["google_analytics_id"]}"')
     if site.get("mode") == "prod" and site.get("clarity_project_id"):
+        template = template.replace("<body ", '<body data-clarity-mask="true" ', 1)
         template = template.replace('id="microsoft-clarity" hidden', f'id="microsoft-clarity" data-id="{site["clarity_project_id"]}"')
     if site.get("intro_image"):
         template = template.replace(

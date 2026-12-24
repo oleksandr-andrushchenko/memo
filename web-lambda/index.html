@@ -165,6 +165,7 @@
   </main>
   <footer class="container-fluid wrap py-4 small text-body-secondary">
     <!-- contact-socials:start --><!-- contact-socials:end -->
+    <button type="button" class="btn btn-link link-secondary p-0 mb-2" id="cookie-settings" aria-controls="cookie-alert" aria-expanded="false" hidden>Cookie preferences</button>
     <details class="main-column" id="privacy">
       <summary class="fw-semibold">Privacy and data choices</summary>
       <div class="mt-3">
@@ -176,23 +177,46 @@
         <p>For troubleshooting, we may include the request method, route, request ID, approximate country, language, browser and major version, operating system and device or client type in application logs and private Telegram alerts. Alerts can include new visits and rejected requests. They exclude IP addresses, account IDs and message text. Telegram retains alerts separately from our application logs</p>
         <h2 class="h5">Cookies and optional analytics</h2>
         <p>A session cookie keeps you signed in for up to seven days. A temporary cookie can help complete sign-in. A one-year visitor cookie lets us estimate browser visits. We keep its hashed identifier for counting. We do not use advertising trackers</p>
-        <p>If enabled, this browser sends interaction events such as opening principles, filtering and sharing. We log these events for 14 days and retain daily counts by browser, operating system, country, language and device or client type without account IDs. You can turn this off here at any time. Your choice is saved on this device</p>
-        <div class="form-check"><input class="form-check-input" id="analytics-choice" type="checkbox" disabled>
-          <label class="form-check-label" for="analytics-choice">Allow optional usage analytics</label>
-        </div>
-        <div class="form-check mt-2" id="google-analytics" hidden>
-          <input class="form-check-input" id="google-analytics-choice" type="checkbox" disabled>
-          <label class="form-check-label" for="google-analytics-choice">Allow Google Analytics cookies</label>
-          <p class="form-text">Google receives page views and browser and device information to help us understand site traffic. You can switch this off here at any time</p>
-        </div>
-        <div class="form-check mt-2" id="microsoft-clarity" hidden>
-          <input class="form-check-input" id="microsoft-clarity-choice" type="checkbox" disabled>
-          <label class="form-check-label" for="microsoft-clarity-choice">Allow Microsoft Clarity session recordings</label>
-          <p class="form-text">Microsoft Clarity uses cookies and records clicks, scrolling and pointer movements so we can improve the site. Text is masked. You can turn this off here at any time</p>
-        </div>
+        <p>Usage analytics is on by default. This browser sends interaction events such as opening principles, filtering and sharing. We log these events for 14 days and retain daily counts by browser, operating system, country, language and device or client type without account IDs</p>
+        <p id="google-disclosure" hidden>Google Analytics is on by default. It uses cookies and receives page views and browser and device information to help us understand site traffic</p>
+        <p id="clarity-disclosure" hidden>Microsoft Clarity is on by default. It uses cookies, masked session recordings and heatmaps to show clicks, scrolling and pointer movements</p>
+        <p>Change each setting in Cookie preferences. We save your choices on this device. Global Privacy Control turns off optional services</p>
       </div>
     </details>
   </footer>
+
+  <section id="cookie-alert" class="position-fixed bottom-0 end-0 m-3 p-3 bg-white border rounded-3 shadow overflow-auto" aria-labelledby="cookie-title" hidden>
+    <h2 class="h6" id="cookie-title">Cookie preferences</h2>
+    <p class="small mb-2">We use essential cookies to run the site. Usage analytics is on by default.
+      <span id="google-default" hidden>Google Analytics cookies are on by default.</span>
+      <span id="clarity-default" hidden>Masked recordings and heatmaps are on by default.</span>
+      <a href="#privacy" class="link-body-emphasis" id="cookie-privacy">Privacy and data choices</a>
+    </p>
+    <p class="small mb-2" id="cookie-status" hidden></p>
+    <div id="cookie-options" class="small mb-3" hidden>
+      <div class="form-check form-switch">
+        <input class="form-check-input" id="essential-cookies" type="checkbox" checked disabled>
+        <label class="form-check-label" for="essential-cookies">Essential cookies</label>
+      </div>
+      <div class="form-check form-switch">
+        <input class="form-check-input" id="analytics-choice" type="checkbox">
+        <label class="form-check-label" for="analytics-choice">Usage analytics</label>
+      </div>
+      <div class="form-check form-switch" id="google-analytics" hidden>
+        <input class="form-check-input" id="google-analytics-choice" type="checkbox">
+        <label class="form-check-label" for="google-analytics-choice">Google Analytics cookies</label>
+      </div>
+      <div class="form-check form-switch" id="microsoft-clarity" hidden>
+        <input class="form-check-input" id="microsoft-clarity-choice" type="checkbox">
+        <label class="form-check-label" for="microsoft-clarity-choice">Clarity recordings and heatmaps</label>
+      </div>
+    </div>
+    <div class="d-grid gap-2">
+      <button type="button" class="btn btn-light border" id="decline-cookies">Reject optional cookies</button>
+      <button type="button" class="btn btn-warning" id="accept-cookies">Accept all</button>
+      <button type="button" class="btn btn-outline-secondary" id="customize-cookies">Customize</button>
+    </div>
+  </section>
 
   <div class="modal" id="auth-dialog" tabindex="-1" aria-labelledby="auth-title" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-body p-4">
     <div class="d-flex justify-content-between align-items-center mb-3"><h2 class="h4 mb-0" id="auth-title">Sign in to continue</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close sign in"></button></div>

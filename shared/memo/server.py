@@ -182,7 +182,8 @@ class Handler(BaseHTTPRequestHandler):
                     cookies.append(self.record_visit())
                 snapshot = self.server.store.snapshot(actor_id=actor["id"] if actor else None, ranking="all", view="top", limit=10)
                 snapshot["auth"] = {"google_enabled": self.server.auth.mode == "cognito" and self.server.auth.settings.get("google_enabled", False), "local_email": self.server.auth.mode == "local", "development_login": self.server.auth.development_login_enabled}
-                body = render_html(body.decode(), self.server.config, snapshot, actor=actor, visit_recorded=bool(cookies)).encode()
+                body = render_html(body.decode(), self.server.config, snapshot, actor=actor,
+                                   visit_recorded=bool(cookies), gpc=self.headers.get("Sec-GPC") == "1").encode()
             return self.respond(200, body, content_type, cookies=cookies)
         if self.command == "GET" and path == "/api/health":
             return self.respond(200, {"ok": True, "mode": self.server.config.get("mode", "local")})

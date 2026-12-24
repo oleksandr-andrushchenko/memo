@@ -53,7 +53,7 @@ Choose one command. Changes reach each running Lambda on its first request after
 | Level | What reaches Telegram |
 | --- | --- |
 | DEBUG | INFO plus successful request diagnostics including polling. Use briefly |
-| INFO | All recorded actions, including new browser visitors, registration, confirmation, sign-in, sign-out, password and confirmation requests, profile changes, proposals, changed votes, chat posts, opted-in browser interactions, 404s, warnings and errors |
+| INFO | All recorded actions, including new browser visitors, registration, confirmation, sign-in, sign-out, password and confirmation requests, profile changes, proposals, changed votes, chat posts, browser interactions when usage analytics is enabled, 404s, warnings and errors |
 | WARNING | Rejected requests other than 404s, including authentication failures, access denials and rate limits, plus errors |
 | ERROR | Application exceptions, server errors and critical failures |
 | CRITICAL | Critical log records only |

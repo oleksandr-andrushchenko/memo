@@ -164,6 +164,14 @@ class HTTPTests(unittest.TestCase):
             response, _ = self.request("GET", path)
             self.assertEqual(response.status, 404)
 
+    def test_global_privacy_control_is_scoped_to_each_homepage_request(self):
+        for path in ("/", "/api/home"):
+            for signal in ("1", "0", ""):
+                response, body = self.request("GET", path, headers={"Sec-GPC": signal} if signal else {})
+                self.assertEqual(response.status, 200)
+                self.assertEqual(b'id="cookie-alert" data-gpc' in body, signal == "1")
+                self.assertIn("no-store", response.getheader("Cache-Control"))
+
     def test_only_production_cloudfront_allows_google_analytics(self):
         response, _ = self.request("GET", "/")
         policy = response.getheader("Content-Security-Policy")
