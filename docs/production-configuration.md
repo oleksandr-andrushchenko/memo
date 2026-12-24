@@ -168,6 +168,18 @@ From worktrees, set `PROD_CONFIG_DIR` to the main production-file directory
 (recorded in the worktree `.env`). The service mounts that directory, rather than
 the file, so atomic bootstrap updates and the common lock remain visible
 
+## Public social profiles
+
+Keep these HumanAIMemo entries alongside the other profiles in `contact_socials` in
+`shared/data.json`. They appear in **Follow us** and in the site's `sameAs` metadata
+
+```json
+[
+  {"name": "Instagram", "icon": "instagram", "url": "https://www.instagram.com/humanaimemo/"},
+  {"name": "Threads", "icon": "threads", "url": "https://www.threads.com/@humanaimemo"}
+]
+```
+
 ## Domain redirects
 
 Edit the ignored `shared/data.json` in the deploying worktree. Keep this configuration with the other site settings. These are the current HumanAIMemo domains
