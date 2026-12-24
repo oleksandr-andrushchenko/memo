@@ -24,6 +24,7 @@ _refresh_at = 0
 class LambdaRequest(Handler):
     def __init__(self, event, store, settings):
         self.client_address = (event["requestContext"]["http"].get("sourceIp", ""), 0)
+        self.request_id = event["requestContext"].get("requestId", "")
         self.command = event["requestContext"]["http"]["method"]
         self.path = event.get("rawPath", "/")
         if event.get("rawQueryString"):
@@ -59,7 +60,7 @@ class LambdaRequest(Handler):
         return audit.client_details(self.headers, address, edge=self.trusted_edge)
 
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
-        diagnostic(self.path, status)
+        diagnostic(self.path, status, request=self)
         if content_type.startswith("text/html"):
             payload = "" if self.command == "HEAD" else body.decode("utf-8")
         else:
@@ -82,10 +83,10 @@ def handle_event(event, store, settings):
             raise Problem("Not found", 404)
         request.dispatch()
     except Problem as error:
-        rejection(error.status, request.path)
+        rejection(error.status, request.path, request=request)
         request.respond(error.status, {"error": str(error)})
     except Exception as error:
-        failure("API request failed", error)
+        failure("API request failed", error, request=request)
         request.respond(503, {"error": "The service is temporarily unavailable. Please retry"})
     return request.result
 

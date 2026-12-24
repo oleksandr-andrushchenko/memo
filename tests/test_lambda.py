@@ -84,6 +84,32 @@ class LambdaTests(unittest.TestCase):
             for private in ("Private", "example.test", cookies[0]):
                 self.assertNotIn(private, str(alerts))
 
+    def test_telegram_request_metadata_uses_trusted_edge_and_gateway_id(self):
+        self.settings["edge_secret"] = "private-origin"
+        self.addCleanup(configure, {})
+        configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"})
+        request = {
+            "rawPath": "/api/state", "rawQueryString": "visit=1&code=private",
+            "headers": {"x-memo-origin": "private-origin", "cloudfront-viewer-country": "CA",
+                        "x-memo-viewer-ip": "192.0.2.5", "user-agent": "Android Mobile Chrome/120.3 private",
+                        "accept-language": "fr-CA", "x-request-id": "private"},
+            "requestContext": {"http": {"method": "GET", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
+        }
+        with patch("memo.events.send_message") as send:
+            handle_event(request, self.store, self.settings)
+            request.update(rawPath="/api/private", headers={"cloudfront-viewer-country": "CA"})
+            request["requestContext"]["requestId"] = "private\nspoof"
+            handle_event(request, self.store, self.settings)
+        visitor, warning = [call.args[-1] for call in send.call_args_list]
+        self.assertIn("New browser visitor\nGET /api/state", visitor)
+        self.assertIn("browser · Chrome 120 · Android · mobile · Country CA · Language fr", visitor)
+        self.assertIn("Request ID gateway-123=", visitor)
+        self.assertIn("HTTP 401\nGET /api/{unknown} · sign-in required", warning)
+        for hidden in ("Country CA", "Chrome", "Request ID"):
+            self.assertNotIn(hidden, warning)
+        for hidden in ("private", "192.0.2.", "code="):
+            self.assertNotIn(hidden, visitor + warning)
+
     def test_optional_usage_only_counts_explicitly_enabled_requests(self):
         from datetime import datetime, timezone
         day = datetime.now(timezone.utc).date().isoformat()

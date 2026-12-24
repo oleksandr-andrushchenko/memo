@@ -34,7 +34,7 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, status, body, content_type="application/json; charset=utf-8", cookie=None, cookies=None):
         if content_type.startswith("application/json"):
             body = json.dumps(body).encode()
-        diagnostic(self.path, status)
+        diagnostic(self.path, status, request=self)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -98,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         visitor = self.cookies().get("memo_visitor")
         token = visitor.value if visitor and re.fullmatch(r"[A-Za-z0-9_-]{40,60}", visitor.value) else secrets.token_urlsafe(32)
         if self.server.store.visit(token):
-            event("visitor_added")
+            event("visitor_added", request=self)
         return self.cookie("memo_visitor", token, 31536000)
 
     def body(self):
@@ -127,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.server.store.record_security(audit.security_record(action, self.client_details(), actor))
         except Exception as error:
-            failure("Security event unavailable", error)
+            failure("Security event unavailable", error, request=self)
 
     def dispatch(self):
         self.request_actor = None
@@ -192,12 +192,12 @@ class Handler(BaseHTTPRequestHandler):
             clear = self.cookie("memo_oauth", "", 0, "Lax")
             try:
                 result = self.server.auth.google_finish(params.get("code", [None])[0], params.get("state", [None])[0], binding.value if binding else None)
-                event("login", result["user"], method="google")
+                event("login", result["user"], method="google", request=self)
                 self.security("login", result["user"])
                 return self.redirect("/#auth=success", [clear, self.cookie("memo_session", result["access_token"], SESSION_SECONDS)])
             except Problem as error:
                 self.security("authentication_failed")
-                rejection(error.status, path)
+                rejection(error.status, path, request=self)
                 return self.redirect("/#auth=error", [clear])
         if self.command == "POST" and path.startswith("/api/auth/"):
             data = self.body()
@@ -206,30 +206,30 @@ class Handler(BaseHTTPRequestHandler):
             action = path.removeprefix("/api/auth/")
             if action in actions:
                 result = actions[action](data)
-                event(action)
+                event(action, request=self)
                 if action in ("register", "confirm"):
                     self.security(action)
                 return self.respond(200, result)
             if action == "login":
                 result = auth.login(data)
-                event("login", result["user"], method="login")
+                event("login", result["user"], method="login", request=self)
                 self.security("login", result["user"])
                 return self.respond(200, result, cookie=result["access_token"])
             if action == "development-login":
                 result = auth.development_login()
-                event("login", result["user"], method="development_login")
+                event("login", result["user"], method="development_login", request=self)
                 self.security("login", result["user"])
                 return self.respond(200, result, cookie=result["access_token"])
             if action == "logout":
                 actor = auth.authenticate(self.session_token())
                 auth.logout(self.session_token())
                 if actor:
-                    event("logout", actor)
+                    event("logout", actor, request=self)
                     self.security("logout", actor)
                 return self.respond(200, {"ok": True}, cookie="")
             if action == "google/start":
                 result, binding = auth.google_start(data)
-                event("google/start")
+                event("google/start", request=self)
                 return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, 600, "Lax")])
             raise Problem("Not found", 404)
         if self.command == "GET" and path == "/api/activity":
@@ -272,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem("Participation is temporarily suspended", 403)
         if self.command == "POST" and path == "/api/ui-events":
             self.server.store.auth_rate("ui:" + Store.token_hash(addresses[-1]), 120, 60)
-            ui_event(self.body(), None)
+            ui_event(self.body(), None, request=self)
             if self.headers.get("X-Memo-Analytics") == "1":
                 self.server.store.count_usage(self.client_details())
             return self.respond(200, {"ok": True})
@@ -283,13 +283,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "PUT" and path == "/api/profile":
             data = self.body()
             self.server.store.rename(actor["id"], data.get("name"), website_url=data.get("website_url"))
-            event("profile_updated", actor)
+            event("profile_updated", actor, request=self)
             self.security("profile_updated", actor)
             return self.respond(200, {"ok": True})
         if self.command == "POST" and path == "/api/items":
             data = self.body()
             item_id = self.server.store.create_item(actor["id"], data.get("title"), data.get("details", ""), client=self.client_details())
-            event("proposal_created", actor, item_id=item_id)
+            event("proposal_created", actor, item_id=item_id, request=self)
             return self.respond(201, {"id": item_id})
         match = re.fullmatch(r"/api/items/([a-f0-9]{32})/vote", path)
         if self.command == "PUT" and match:
@@ -300,12 +300,12 @@ class Handler(BaseHTTPRequestHandler):
                 allow_multiple_votes=self.server.config.get("allow_multiple_votes", True),
             )
             if changed:
-                event("vote_added" if supported else "vote_withdrawn", actor, item_id=match[1])
+                event("vote_added" if supported else "vote_withdrawn", actor, item_id=match[1], request=self)
             return self.respond(200, {"ok": True})
         if self.command == "POST" and path == "/api/messages":
             data = self.body()
             message_id = self.server.store.message(actor["id"], data.get("text"), data.get("reply_to"))
-            event("chat_posted", actor, message_id=message_id)
+            event("chat_posted", actor, message_id=message_id, request=self)
             self.security("chat_posted", actor)
             return self.respond(201, {"id": message_id})
         raise Problem("Not found", 404)
@@ -315,16 +315,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.dispatch()
         except Problem as error:
-            rejection(error.status, self.path)
+            rejection(error.status, self.path, request=self)
             self.respond(error.status, {"error": str(error)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except sqlite3.OperationalError:
-            rejection(503, self.path)
+            rejection(503, self.path, request=self)
             self.respond(503, {"error": "Storage is busy. Please retry shortly"})
         except Exception as error:
             # Provider errors can contain credentials or raw request bodies.
-            failure("Request failed", error)
+            failure("Request failed", error, request=self)
             self.respond(500, {"error": "Something went wrong. Please try again"})
 
     do_GET = handle_request

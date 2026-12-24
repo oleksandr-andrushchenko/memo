@@ -38,8 +38,64 @@ EVENT_NAMES = {
 }
 
 
-def event(name, actor=None, *, source="backend", **fields):
-    # Telegram receives an explicit summary, never the CloudWatch record or private client details.
+def request_details(request, status=None):
+    if request is None:
+        return {}
+    method = request.command if request.command in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS") else "other"
+    path = request.path.partition("?")[0]
+    route = operation(path)
+    if route == "vote":
+        route = "/api/items/{id}/vote"
+    elif route != "other":
+        route = path
+    elif path.startswith("/api/"):
+        route = "/api/{unknown}"
+    else:
+        route = "/{unknown}"
+    details = {"method": method, "route": route}
+    try:
+        client = request.client_details()
+    except Exception:
+        # A telemetry failure must not interrupt an action or its error response.
+        client = {}
+    for key in ("client", "browser", "major", "os", "device", "language", "country"):
+        if client.get(key) and client[key] not in ("Other", "unknown"):
+            details[key] = client[key]
+    request_id = getattr(request, "request_id", "")
+    if isinstance(request_id, str) and re.fullmatch(r"[a-zA-Z0-9_+=/-]{1,80}", request_id):
+        details["request_id"] = request_id
+    if status == 401:
+        authorization = request.headers.get("Authorization", "")
+        if method == "POST" and route == "/api/auth/login":
+            details["reason"] = "credentials rejected"
+        elif authorization:
+            details["reason"] = "invalid or expired token" if authorization.startswith("Bearer ") else "expected Bearer token"
+        elif request.cookies().get("memo_session"):
+            details["reason"] = "invalid or expired session"
+        else:
+            details["reason"] = "sign-in required"
+    return details
+
+
+def alert(summary, details):
+    if details:
+        summary += f"\n{details['method']} {details['route']}"
+        if "reason" in details:
+            summary += " · " + details["reason"]
+        browser = " ".join(details[key] for key in ("browser", "major") if key in details)
+        client = [details.get("client"), browser, details.get("os"), details.get("device")]
+        if "country" in details:
+            client.append("Country " + details["country"])
+        if "language" in details:
+            client.append("Language " + details["language"])
+        if any(client):
+            summary += "\n" + " · ".join(filter(None, client))
+        if "request_id" in details:
+            summary += "\nRequest ID " + details["request_id"]
+    return {"alert": summary}
+
+
+def event(name, actor=None, *, source="backend", request=None, **fields):
     summary = EVENT_NAMES.get(name, "Application event")
     if source == "frontend" and (name in UI_SIMPLE or name in UI_FIELDS):
         summary = "Browser · " + name.replace("_", " ")
@@ -55,25 +111,30 @@ def event(name, actor=None, *, source="backend", **fields):
         summary += "\nPrinciple " + fields["item_id"]
     if actor:
         fields.update(actor_id=actor["id"], actor_kind=actor["kind"])
+    details = request_details(request)
+    if details:
+        fields["request"] = details
     logger.info(json.dumps({"source": source, "event": name, **fields}, separators=(",", ":")),
-                extra={"alert": summary})
+                extra=alert(summary, details))
 
 
-def ui_event(data, actor):
+def ui_event(data, actor, *, request=None):
     name = data.get("event")
     if isinstance(name, str) and name in UI_SIMPLE and len(data) == 1:
-        return event(name, actor, source="frontend")
+        return event(name, actor, source="frontend", request=request)
     if isinstance(name, str) and name in UI_FIELDS:
         key, choices = UI_FIELDS[name]
         value = data.get(key)
         if len(data) == 2 and isinstance(value, str) and (
                 value in choices if choices else re.fullmatch("[a-f0-9]{32}", value)):
-            return event(name, actor, source="frontend", **{key: value})
+            return event(name, actor, source="frontend", request=request, **{key: value})
     raise Problem("Invalid UI event")
 
 
 def operation(path):
     path = path.partition("?")[0]
+    if path in ("/", "/api/home"):
+        return "home"
     if path.startswith("/api/auth/") and path[10:] in ACCOUNT_ACTIONS:
         return "auth/" + path[10:]
     if re.fullmatch("/api/items/[a-f0-9]{32}/vote", path):
@@ -84,27 +145,34 @@ def operation(path):
     return "other"
 
 
-def rejection(status, path=""):
+def rejection(status, path="", *, request=None):
     label = "rate_limited" if status == 429 else "request_failed" if status >= 500 else "request_rejected"
     level = logging.ERROR if status >= 500 else logging.WARNING if status >= 400 and status != 404 else logging.INFO
     route = operation(path)
-    logger.log(level, "%s status=%d operation=%s", label, status, route,
-               extra={"alert": f"{label.replace('_', ' ').capitalize()} · {route} · HTTP {status}"})
+    details = request_details(request, status)
+    summary = label.replace("_", " ").capitalize()
+    if not details:
+        summary += " · " + route
+    summary += f" · HTTP {status}"
+    logger.log(level, "%s status=%d operation=%s request=%s", label, status, route, json.dumps(details),
+               extra=alert(summary, details))
 
 
-def diagnostic(path, status):
+def diagnostic(path, status, *, request=None):
     # Send request diagnostics only to an explicitly enabled DEBUG destination.
     if status >= 400:
         return
     for handler in logger.handlers:
         if isinstance(handler, TelegramHandler) and handler.level == logging.DEBUG:
+            summary = f"Request · {operation(path)} · HTTP {status}"
             handler.handle(logger.makeRecord(logger.name, logging.DEBUG, "", 0, "", (), None,
-                                            extra={"alert": f"Request · {operation(path)} · HTTP {status}"}))
+                                             extra=alert(summary, request_details(request))))
 
 
-def failure(label, error):
+def failure(label, error, *, request=None):
     kind = type(error).__name__
-    logger.error("%s (%s)", label, kind, extra={"alert": f"{label} · {kind}"})
+    details = request_details(request)
+    logger.error("%s (%s) request=%s", label, kind, json.dumps(details), extra=alert(f"{label} · {kind}", details))
 
 
 def telegram_api(token, method, payload, timeout=2):

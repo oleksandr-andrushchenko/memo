@@ -61,7 +61,37 @@ Choose one command. Changes reach each running Lambda on its first request after
 
 The handler sends one notification per eligible log record. A repeated vote without a change produces no new vote alert. Browser interaction events depend on the visitor's analytics choice and are self-reported. A new visitor indicates a new browser cookie, not a verified person. At INFO, routine API polls, health checks and static file requests stay quiet. Infrastructure failures outside the application logger require separate AWS monitoring
 
-Alerts contain stage, project, severity, UTC time, and a short summary. They can include a participant type, public principle ID, sign-in method, HTTP status, safe operation name or exception class. They exclude account IDs, email, IP, device details, request bodies, raw URLs, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
+## Request details
+
+Application logs and private Telegram alerts include the HTTP method and a recognized route. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use the gateway request ID, when present, to find the corresponding API access log entry in CloudWatch
+
+The client line shows the estimated client type, browser and major version, operating system, device, approximate country and primary language when available. Only a verified CloudFront request supplies country. Browser and language hints are self-reported. A bot can appear to be a browser
+
+HTTP 401 alerts distinguish missing sign-in, rejected credentials, unsupported authorization schemes, invalid or expired tokens and invalid or expired sessions. An anonymous request to an unknown API path can reach the sign-in check before route matching finishes
+
+### INFO events
+
+Each `logger.info` record has a source, event name and request details for HTTP actions. Actor fields mean the opaque account ID and participant type. Telegram shows the type and omits the account ID
+
+| Event | Trigger | Extra server fields |
+| --- | --- | --- |
+| `visitor_added` | First recorded visit for a visitor cookie | None |
+| `register`, `confirm`, `resend` | Registration, email confirmation or code request | None |
+| `password/forgot`, `password/reset` | Reset requested or completed | None |
+| `google/start` | Google sign-in started | None |
+| `login` | Successful sign-in | Actor fields and method |
+| `logout`, `profile_updated` | Sign-out with a known actor or profile change | Actor fields |
+| `proposal_created`, `vote_added`, `vote_withdrawn` | New principle or changed vote | Actor fields and principle ID |
+| `chat_posted` | New chat message | Actor fields and message ID |
+| `proposal_opened` | Principle expanded | Principle ID |
+| `sort_changed` | Ranking tab changed | View |
+| `author_filter_changed`, `vote_filter_changed` | Filter changed | Participant type or all |
+| `share_clicked` | Sharing destination selected | Platform |
+| `share_opened`, `link_copied`, `chat_opened`, `statistics_opened`, `api_docs_opened`, `support_clicked` | Browser interaction | None |
+
+The last five rows are browser reports sent when analytics is enabled. Telegram omits message IDs and browser-reported principle IDs. HTTP 404 rejections also use INFO through `logger.log`. HTTP 401 rejections use WARNING
+
+Alerts include stage, project, severity and UTC time. They exclude email, IP addresses, request bodies, raw headers, raw URLs, query strings, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
 
 Delivery uses [sendMessage](https://core.telegram.org/bots/api#sendmessage) synchronously with a two-second network timeout per part and no automatic retries. [Telegram rate limits](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this) and network failures can drop messages. Check CloudWatch for `Telegram delivery failed`. The permanent voting audit remains independent of Telegram. Use WARNING or OFF if traffic becomes noisy
 

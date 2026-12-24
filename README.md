@@ -485,7 +485,7 @@ See [participation history and security records](docs/participation-history.md) 
 
 ## Event logging and moderation
 
-The `memo.events` logger writes JSON at INFO for successful account, proposal,
+The `memo.events` logger writes JSON at INFO for new visitors and successful account, proposal,
 vote and chat actions. Retried votes log only a change. With analytics enabled, the browser submits
 allowlisted interaction events to `POST /api/ui-events` with the normal JSON
 and origin checks. Frontend events are untrusted and rate limited. Routine
@@ -497,8 +497,9 @@ Follow the [Telegram administrator setup](docs/telegram-alerts.md) to connect a
 dedicated private chat with `python3 scripts/telegram_alerts.py setup`. INFO is
 the default once both credentials are present. The production API refreshes
 settings on requests at most once per minute. Delivery is synchronous and best
-effort. Telegram receives a separate summary without raw logs, account IDs,
-addresses, browser metadata, credentials or user text
+effort. [Request details and INFO events](docs/telegram-alerts.md#request-details)
+cover the HTTP method, safe route, gateway request ID and client classifications.
+Telegram summaries omit account IDs, IP addresses, raw headers, credentials and user text
 
 `IP_BLACKLIST` accepts comma-separated IPv4 or IPv6 addresses and CIDR ranges.
 The API checks the peer and the viewer address set by CloudFront. Static S3

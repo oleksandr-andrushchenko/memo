@@ -82,6 +82,27 @@ class EndpointContract:
         for value in private.split():
             self.assertNotIn(value, " ".join(records.output))
 
+    def test_request_logs_classify_visitors_and_explain_unauthorized_requests(self):
+        headers = {"User-Agent": "Windows Firefox/127.0 private", "Accept-Language": "en-US",
+                   "CloudFront-Viewer-Country": "DE", "Referer": "https://example.org/private"}
+        with self.assertLogs("memo.events", "INFO") as logs:
+            self.expect("GET", "/api/state?visit=1&q=private", headers=headers)
+            self.expect("GET", "/api/private?code=private", headers={"User-Agent": "examplebot"}, status=401)
+            self.expect("GET", "/api/auth/me", headers={"Authorization": "Bearer private"}, status=401)
+            self.expect("POST", "/api/messages", {}, headers={"Cookie": "memo_session=private"}, status=401)
+        visitor, unknown, token, session = logs.records
+        self.assertEqual(json.loads(visitor.message)["request"], {
+            "method": "GET", "route": "/api/state", "client": "browser", "browser": "Firefox",
+            "major": "127", "os": "Windows", "device": "desktop", "language": "en",
+        })
+        self.assertIn("GET /api/{unknown} · sign-in required", unknown.alert)
+        self.assertIn("automated", unknown.alert)
+        self.assertIn("invalid or expired token", token.alert)
+        self.assertIn("invalid or expired session", session.alert)
+        for record in logs.records:
+            for hidden in ("private", "127.0.0.1", "Country DE"):
+                self.assertNotIn(hidden, record.message + record.alert)
+
     def test_safe_event_contract_and_temporary_participation_ban(self):
         with self.assertLogs("memo.events", "INFO") as records:
             login = self.login()
