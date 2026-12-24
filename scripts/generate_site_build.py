@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / "shared"))
 
 from app_config import create_store, load_config
 from memo.assets import ASSETS, brand_assets
+from memo.auth import Auth
 from memo.presentation import generated_assets, render_html
 
 
@@ -21,7 +22,7 @@ def build(output=None, *, store=None, snapshot=None, settings=None):
     if snapshot is None:
         store = store if store is not None else create_store(settings)
         snapshot = store.snapshot(ranking="all", view="top", limit=10)
-        snapshot["auth"] = {"google_enabled": settings.get("auth_provider") == "cognito" and settings.get("google_enabled", False), "local_email": settings.get("auth_provider") == "local", "development_login": settings.get("app_stage") in ("local", "dev", "test")}
+        snapshot["auth"] = Auth(store, settings).public_options()
     site = settings["site"]
     if "app_stage" in settings:
         site = {**site, "mode": settings["app_stage"]}

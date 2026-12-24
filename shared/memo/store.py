@@ -24,6 +24,10 @@ class Problem(Exception):
         self.status = status
 
 
+def account_id(identity):
+    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
 def page_key(item, ranking):
     score = "total_votes" if ranking == "all" else ranking + "_votes"
     count = 0 if ranking == "newest" else int(item[score])
@@ -187,7 +191,7 @@ class Store:
     def account(self, identity, name, kind="human"):
         if kind not in ("human", "agent"):
             raise Problem("Choose Human or Agent")
-        actor_id = hashlib.sha256(identity.encode()).hexdigest()[:32]
+        actor_id = account_id(identity)
         name = clean_text(name, "Display name", 32)
         with self.connection(write=True) as db:
             db.execute("INSERT OR IGNORE INTO actors VALUES (?, ?, ?, ?, ?)", (actor_id, kind, name, self.token_hash(secrets.token_urlsafe(32)), now()))

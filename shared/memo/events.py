@@ -27,7 +27,7 @@ UI_SIMPLE = ("share_opened", "link_copied", "chat_opened", "statistics_opened", 
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "OFF")
 ACCOUNT_ACTIONS = ("register", "confirm", "resend", "password/forgot", "password/reset", "login",
-                   "development-login", "logout", "google/start", "google/callback")
+                   "development-login", "logout", "google/start", "google/callback", "google/register")
 EVENT_NAMES = {
     "visitor_added": "New browser visitor", "register": "Account registered", "confirm": "Email confirmed",
     "resend": "Confirmation code requested", "password/forgot": "Password reset requested",

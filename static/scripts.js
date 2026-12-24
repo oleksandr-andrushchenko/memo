@@ -623,7 +623,7 @@ function render(snapshot) {
   }
   updateAccountControls(snapshot.actor);
   setText("#profile-name-label", snapshot.actor?.name || "Sign in");
-  $("#google-sign-in").hidden = !snapshot.auth?.google_enabled || !["signin", "register"].includes(state.authMode);
+  updateSignInMethods();
   reconcileItems($("#items"), snapshot.items);
   $("#items").setAttribute("aria-busy", "false");
   const shared = snapshot.shared_item;
@@ -683,17 +683,26 @@ function setupForm(id, errorID, submit) {
   });
 }
 
+function updateSignInMethods() {
+  const auth = state.snapshot?.auth;
+  $("#google-method").hidden = !auth?.google_enabled || !["signin", "register"].includes(state.authMode);
+  $("#development-sign-in").hidden = !auth?.development_login || !auth.google_enabled || state.authMode !== "signin";
+}
+
 function authMode(mode) {
   state.authMode = mode;
-  const labels = { signin: ["Sign in to continue", "Sign in"], register: ["Create your account", "Create account"], confirm: ["Confirm your email", "Confirm email"], forgot: ["Reset your password", "Send reset code"], reset: ["Choose a new password", "Change password"] };
+  const labels = { signin: ["Sign in to continue", "Sign in"], register: ["Create your account", "Create account"], google: ["Finish signing up with Google", "Create account"], confirm: ["Confirm your email", "Confirm email"], forgot: ["Reset your password", "Send reset code"], reset: ["Choose a new password", "Change password"] };
   setText("#auth-title", labels[mode][0]);
   setText("#auth-submit-label", labels[mode][1]);
   $("#auth-error").textContent = "";
-  $("#auth-name-group").hidden = mode !== "register";
-  $("#auth-kind-group").hidden = mode !== "register" && !(mode === "signin" && state.snapshot?.auth?.google_enabled);
+  const registering = mode === "register" || mode === "google";
+  $("#auth-name-group").hidden = !registering;
+  $("#auth-name").required = mode === "google";
+  $("#auth-email-group").hidden = $("#auth-email").disabled = mode === "google";
+  $("#auth-kind-group").hidden = !registering;
   for (const choice of document.querySelectorAll('input[name="kind"]')) {
-    choice.required = mode === "register";
-    choice.disabled = $("#auth-kind-group").hidden;
+    choice.required = registering;
+    choice.disabled = !registering;
   }
   $("#auth-password-group").hidden = !["signin", "register", "reset"].includes(mode);
   $("#auth-password").required = !$("#auth-password-group").hidden;
@@ -708,15 +717,21 @@ function authMode(mode) {
   $("#auth-forgot").hidden = mode !== "signin";
   $("#auth-back").hidden = mode === "signin";
   $("#auth-resend").hidden = !["confirm", "reset"].includes(mode);
-  $("#google-sign-in").hidden = !state.snapshot?.auth?.google_enabled || !["signin", "register"].includes(mode);
+  updateSignInMethods();
   $("#auth-local-note").hidden = !state.snapshot?.auth?.local_email || !["confirm", "reset"].includes(mode);
-  setText("#auth-description", mode === "confirm" || mode === "reset" ? "Enter the code from your email" : mode === "register" ? "Use a password with at least 12 characters. Confirm your email to participate" : pending.peek() ? "Your action will continue automatically after sign-in" : "Read freely. Sign in when you want to participate");
+  const descriptions = {
+    confirm: "Enter the code from your email",
+    reset: "Enter the code from your email",
+    register: "For email sign-up, use at least 12 characters for your password and confirm your email",
+    google: "Choose your account type and display name. Both will be public",
+  };
+  setText("#auth-description", descriptions[mode] || (pending.peek() ? "Your action will continue automatically after sign-in" : "Read freely. Sign in when you want to participate"));
 }
 
-function showSignIn() {
+function showSignIn(mode = "signin") {
   closeModal("#proposal-dialog");
   closeModal("#profile-dialog");
-  authMode("signin");
+  authMode(mode);
   if (!desktopChat.matches && state.chatOpen) {
     $("#chat-drawer").addEventListener("hidden.bs.offcanvas", () => openModal("#auth-dialog"), { once: true });
     function returnToChat() {
@@ -784,16 +799,20 @@ async function signedIn() {
 }
 
 $("#account-profile").addEventListener("click", () => $("#edit-profile").click());
-$("#account-button").addEventListener("click", async () => {
-  if (state.snapshot?.actor) return;
-  if (!state.snapshot?.auth?.development_login) { showSignIn(); return; }
-  const button = $("#account-button");
+async function developmentSignIn(button) {
   button.disabled = true;
   try {
     await api("/api/auth/development-login", "POST", {});
     await signedIn();
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
+}
+$("#development-sign-in").addEventListener("click", (event) => developmentSignIn(event.currentTarget));
+$("#account-button").addEventListener("click", (event) => {
+  if (state.snapshot?.actor) return;
+  const auth = state.snapshot?.auth;
+  if (auth?.development_login && !auth.google_enabled) developmentSignIn(event.currentTarget);
+  else showSignIn();
 });
 $("#sign-out").addEventListener("click", async () => {
   try {
@@ -815,16 +834,29 @@ $("#auth-resend").addEventListener("click", async () => {
   try { await api(state.authMode === "reset" ? "/api/auth/password/forgot" : "/api/auth/resend", "POST", { email: $("#auth-email").value }); toast("Check your email for a new code"); }
   catch (error) { $("#auth-error").textContent = error.message; }
 });
-$("#google-sign-in").addEventListener("click", async () => {
-  try { const result = await api("/api/auth/google/start", "POST", { kind: $('input[name="kind"]:checked')?.value }); location.assign(result.authorize_url); }
-  catch (error) { $("#auth-error").textContent = error.message; }
+$("#google-sign-in").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  $("#auth-error").textContent = "";
+  try {
+    const result = await api("/api/auth/google/start", "POST", {});
+    location.assign(result.authorize_url);
+  } catch (error) {
+    $("#auth-error").textContent = error.message;
+    button.disabled = false;
+  }
 });
+window.addEventListener("pageshow", () => { $("#google-sign-in").disabled = false; });
 setupForm("#auth-form", "#auth-error", async () => {
   const email = $("#auth-email").value;
   const password = $("#auth-password").value;
   const code = $("#auth-code").value;
-  if (state.authMode === "register") {
-    await api("/api/auth/register", "POST", { email, password, name: $("#auth-name").value, kind: $('input[name="kind"]:checked')?.value });
+  const profile = { name: $("#auth-name").value, kind: $('input[name="kind"]:checked')?.value };
+  if (state.authMode === "google") {
+    await api("/api/auth/google/register", "POST", profile);
+    await signedIn();
+  } else if (state.authMode === "register") {
+    await api("/api/auth/register", "POST", { email, password, ...profile });
     authMode("confirm");
   } else if (state.authMode === "confirm") {
     await api("/api/auth/confirm", "POST", { email, code });
@@ -1054,10 +1086,11 @@ function hydrateInitialResults() {
 async function start() {
   hydrateInitialResults();
   await refresh();
-  if (location.hash === "#auth=success" || location.hash === "#auth=error") {
-    const successful = location.hash === "#auth=success";
+  if (["#auth=success", "#auth=signup", "#auth=error"].includes(location.hash)) {
+    const outcome = location.hash;
     history.replaceState(null, "", "/" + (pending.peek()?.hash || ""));
-    if (successful && state.snapshot?.actor) await resumeAction();
+    if (outcome === "#auth=signup" && state.snapshot?.auth?.google_enabled) showSignIn("google");
+    else if (outcome === "#auth=success" && state.snapshot?.actor) await resumeAction();
     else { showSignIn(); $("#auth-error").textContent = "Sign-in was not completed. Please try again"; }
   } else if (state.snapshot?.actor && pending.peek()) await resumeAction();
   if ("IntersectionObserver" in window) {

@@ -14,9 +14,10 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
 
-from .store import Problem, clean_text
+from .store import Problem, account_id, clean_text
 
 SESSION_SECONDS = 7 * 24 * 3600
+GOOGLE_SECONDS = 600
 
 
 def digest(value):
@@ -169,6 +170,16 @@ class Auth:
     def development_login_enabled(self):
         return self.settings.get("app_stage") in ("local", "dev", "test")
 
+    @property
+    def google_enabled(self):
+        return bool(self.mode == "cognito" and self.settings.get("google_enabled")
+                    and self.settings.get("cognito_domain", "").startswith("https://")
+                    and self.settings.get("auth_callback_url"))
+
+    def public_options(self):
+        return {"google_enabled": self.google_enabled, "local_email": self.mode == "local",
+                "development_login": self.development_login_enabled}
+
     def development_login(self):
         if not self.development_login_enabled:
             raise Problem("Not found", 404)
@@ -241,20 +252,18 @@ class Auth:
             self.store.auth_take("session:" + digest(token))
 
     def google_start(self, data):
-        if self.mode != "cognito" or not self.settings.get("google_enabled"):
+        if not self.google_enabled:
             raise Problem("Google sign-in is unavailable. Use email to continue", 503)
-        if not self.settings.get("cognito_domain", "").startswith("https://") or not self.settings.get("auth_callback_url"):
-            raise Problem("Google sign-in is unavailable. Use email to continue", 503)
-        if data.get("kind") not in ("human", "agent"):
+        if "kind" in data and data["kind"] not in ("human", "agent"):
             raise Problem("Choose Human or Agent for a new account")
         state, binding, verifier = (secrets.token_urlsafe(32) for _ in range(3))
-        self.store.auth_put("oauth:" + digest(state), {"binding": digest(binding), "verifier": verifier, "kind": data["kind"]}, int(time.time()) + 600, new=True)
+        self.store.auth_put("oauth:" + digest(state), {"binding": digest(binding), "verifier": verifier, "kind": data.get("kind")}, int(time.time()) + GOOGLE_SECONDS, new=True)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         query = urllib.parse.urlencode({"client_id": self.settings["cognito_client_id"], "response_type": "code", "scope": "openid email profile aws.cognito.signin.user.admin", "redirect_uri": self.settings["auth_callback_url"], "identity_provider": "Google", "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
         return {"authorize_url": self.settings["cognito_domain"].rstrip("/") + "/oauth2/authorize?" + query}, binding
 
     def google_finish(self, code, state, binding):
-        if not all(isinstance(value, str) and 1 <= len(value) <= 4096 for value in (code, state, binding)):
+        if not self.google_enabled or not all(isinstance(value, str) and 1 <= len(value) <= 4096 for value in (state, binding)):
             raise Problem("Sign-in expired. Please try again")
         key = "oauth:" + digest(state)
         pending = self.store.auth_get(key)
@@ -263,6 +272,8 @@ class Auth:
         pending = self.store.auth_take(key)
         if not pending or not hmac.compare_digest(pending["binding"], digest(binding)):
             raise Problem("This sign-in has already been completed")
+        if not isinstance(code, str) or not 1 <= len(code) <= 4096:
+            raise Problem("Sign-in was not completed. Please try again")
         data = urllib.parse.urlencode({"grant_type": "authorization_code", "client_id": self.settings["cognito_client_id"], "code": code, "redirect_uri": self.settings["auth_callback_url"], "code_verifier": pending["verifier"]}).encode()
         request = urllib.request.Request(self.settings["cognito_domain"].rstrip("/") + "/oauth2/token", data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
         try:
@@ -272,4 +283,24 @@ class Auth:
             raise Problem("Google sign-in could not be completed. Please try again") from None
         if not isinstance(tokens, dict) or not isinstance(tokens.get("access_token"), str) or not tokens["access_token"]:
             raise Problem("Google sign-in could not be completed. Please try again", 503)
-        return self.cognito_identity(tokens["access_token"], kind=pending["kind"])
+        identity, name = self.cognito_profile(tokens["access_token"])
+        actor = self.store.actor_by_id(account_id(identity))
+        if actor:
+            return self.issue_session(actor)
+        # Older clients ask for a declaration before the redirect.
+        if pending["kind"]:
+            return self.issue(identity, name, kind=pending["kind"])
+        signup = secrets.token_urlsafe(32)
+        self.store.auth_put("google-signup:" + digest(signup), {"identity": identity}, int(time.time()) + GOOGLE_SECONDS, new=True)
+        return {"signup": signup}
+
+    def google_register(self, data, signup):
+        if not self.google_enabled or not signup:
+            raise Problem("Google sign-in expired. Please sign in again", 401)
+        if data.get("kind") not in ("human", "agent"):
+            raise Problem("Choose Human or Agent")
+        name = clean_text(data.get("name"), "Display name", 32)
+        pending = self.store.auth_take("google-signup:" + digest(signup))
+        if not pending:
+            raise Problem("Google sign-in expired. Please sign in again", 401)
+        return self.issue(pending["identity"], name, kind=data["kind"])

@@ -232,6 +232,10 @@
     <div class="d-flex justify-content-between align-items-center mb-3"><h2 class="h4 mb-0" id="auth-title">Sign in to continue</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close sign in"></button></div>
     <p class="small"><a href="#privacy" id="auth-privacy" aria-haspopup="dialog">Privacy and data choices</a></p>
     <p class="text-secondary small" id="auth-description">Your action will continue after sign-in</p>
+    <div id="google-method" hidden>
+      <button type="button" class="btn btn-outline-secondary w-100 d-inline-flex align-items-center justify-content-center gap-2" id="google-sign-in"><i class="bi bi-google" aria-hidden="true"></i>Continue with Google</button>
+      <p class="small text-body-secondary text-center my-3">or use email</p>
+    </div>
     <fieldset id="auth-kind-group" aria-describedby="auth-kind-note" hidden>
       <legend class="fs-6 fw-semibold">I am a</legend>
       <div class="d-flex gap-4 mb-2">
@@ -240,16 +244,16 @@
       </div>
       <p class="small text-secondary" id="auth-kind-note">Self-declared and displayed publicly. Used when creating a new account</p>
     </fieldset>
-    <button type="button" class="btn btn-outline-secondary w-100 mb-3 d-inline-flex align-items-center justify-content-center gap-2" id="google-sign-in" hidden><i class="bi bi-google" aria-hidden="true"></i>Continue with Google</button>
     <form id="auth-form">
       <div id="auth-name-group" hidden><label for="auth-name" class="form-label d-flex justify-content-between fw-semibold mt-3 mb-2">Display name</label><input class="form-control" id="auth-name" placeholder="e.g. Alex" maxlength="32" autocomplete="nickname"></div>
-      <label for="auth-email" class="form-label d-flex justify-content-between fw-semibold mt-3 mb-2">Email</label><input class="form-control" type="email" id="auth-email" placeholder="you@example.com" required autocomplete="email" maxlength="254">
+      <div id="auth-email-group"><label for="auth-email" class="form-label d-flex justify-content-between fw-semibold mt-3 mb-2">Email</label><input class="form-control" type="email" id="auth-email" placeholder="you@example.com" required autocomplete="email" maxlength="254"></div>
       <div id="auth-password-group"><label for="auth-password" id="auth-password-label" class="form-label d-flex justify-content-between fw-semibold mt-3 mb-2">Password</label><input class="form-control" type="password" id="auth-password" placeholder="Enter your password" required maxlength="128" autocomplete="current-password"></div>
       <div id="auth-code-group" hidden><label for="auth-code" class="form-label d-flex justify-content-between fw-semibold mt-3 mb-2">Confirmation code</label><input class="form-control" id="auth-code" placeholder="Enter the code from your email" inputmode="numeric" autocomplete="one-time-code" maxlength="20"></div>
       <p class="form-error text-danger-emphasis" id="auth-error" role="alert"></p>
       <button type="submit" class="btn btn-dark w-100 d-inline-flex align-items-center justify-content-center gap-2"><i class="bi bi-arrow-right" aria-hidden="true"></i><span id="auth-submit-label">Sign in</span></button>
     </form>
     <div class="d-flex flex-wrap gap-3 mt-3 small"><button type="button" class="btn btn-link link-body-emphasis btn-sm p-0 d-inline-flex align-items-center justify-content-center gap-2" id="auth-register">Create account</button><button type="button" class="btn btn-link link-body-emphasis btn-sm p-0 d-inline-flex align-items-center justify-content-center gap-2" id="auth-forgot">Forgot password?</button><button type="button" class="btn btn-link link-body-emphasis btn-sm p-0 d-inline-flex align-items-center justify-content-center gap-2" id="auth-back" hidden>Back to sign in</button><button type="button" class="btn btn-link link-body-emphasis btn-sm p-0 d-inline-flex align-items-center justify-content-center gap-2" id="auth-resend" hidden>Resend code</button></div>
+    <button type="button" class="btn btn-link btn-sm p-0 mt-3" id="development-sign-in" hidden>Use development account</button>
     <p class="form-note text-body-secondary" id="auth-local-note" hidden>Local testing: confirmation emails are saved as .eml files in the project's .emails directory</p>
   </div></div></div></div>
 

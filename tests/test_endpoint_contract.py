@@ -494,7 +494,66 @@ class EndpointContract:
     def test_google_start_disabled_and_invalid_declaration(self):
         self.expect("POST", "/api/auth/google/start", {"kind": "human"}, status=503)
         self.google_settings()
-        self.expect("POST", "/api/auth/google/start", {}, status=400)
+        self.expect("POST", "/api/auth/google/start", {"kind": "unknown"}, status=400)
+        self.settings["cognito_domain"] = ""
+        self.assertFalse(self.expect("GET", "/api/state").body["auth"]["google_enabled"])
+        self.expect("POST", "/api/auth/google/start", {}, status=503)
+
+    def google_callback(self, verified="true"):
+        start = self.expect("POST", "/api/auth/google/start", {})
+        state = parse_qs(urlsplit(start.body["authorize_url"]).query)["state"][0]
+        path = "/api/auth/google/callback?" + urlencode({"code": "provider-code", "state": state})
+        attributes = {"UserAttributes": [{"Name": "sub", "Value": "provider-subject"},
+                                         {"Name": "email", "Value": "google@example.test"},
+                                         {"Name": "email_verified", "Value": verified}]}
+        with patch("memo.auth.urllib.request.urlopen", return_value=io.BytesIO(b'{"access_token":"provider-token"}')), \
+                patch.object(Auth, "cognito", return_value=attributes):
+            return self.expect("GET", path, headers={"Cookie": self.cookie(start, "memo_oauth")}, status=303)
+
+    def test_google_first_visit_requires_profile_then_signs_in_without_another_declaration(self):
+        self.google_settings()
+        self.settings["app_stage"] = "prod"
+        self.assertTrue(self.expect("GET", "/api/state").body["auth"]["google_enabled"])
+        callback = self.google_callback()
+        self.assertEqual(callback.headers["location"], "/#auth=signup")
+        self.assertEqual(len(callback.cookies), 1)
+        self.assertIn("HttpOnly", callback.cookies[0])
+        signup = {"Cookie": self.cookie(callback, "memo_oauth")}
+        self.assertIsNone(self.expect("GET", "/api/auth/me", headers=signup).body["user"])
+        path = "/api/auth/google/register"
+        profile = {"kind": "agent", "name": "Public name"}
+        self.expect("POST", path, profile, status=401)
+        self.expect("POST", path, profile, headers={"Cookie": "memo_oauth=wrong"}, status=401)
+        self.expect("POST", path, {"name": "Someone"}, headers=signup, status=400)
+        self.expect("POST", path, {"kind": "human", "name": " "}, headers=signup, status=400)
+        self.assertIsNone(self.store.first_actor())
+        login = self.expect("POST", path, profile, headers=signup)
+        self.assertTrue(any("memo_oauth=;" in value and "Max-Age=0" in value for value in login.cookies))
+        self.assertNotIn("access_token", login.body)
+        user = login.body["user"]
+        self.assertEqual((user["kind"], user["name"]), ("agent", "Public name"))
+        session = {"Cookie": self.cookie(login, "memo_session")}
+        self.assertEqual(self.expect("GET", "/api/auth/me", headers=session).body["user"], user)
+        self.expect("POST", path, profile, headers=signup, status=401)
+        self.expect("POST", "/api/auth/logout", {}, headers=session)
+        returning = self.google_callback()
+        self.assertEqual(returning.headers["location"], "/#auth=success")
+        session = {"Cookie": self.cookie(returning, "memo_session")}
+        self.assertEqual(self.expect("GET", "/api/auth/me", headers=session).body["user"], user)
+
+    def test_google_signup_rejects_unverified_identity_and_expired_or_disabled_handoff(self):
+        self.google_settings()
+        rejected = self.google_callback(verified="false")
+        self.assertEqual(rejected.headers["location"], "/#auth=error")
+        self.assertFalse(any(value.startswith("memo_session=") for value in rejected.cookies))
+        signup = {"Cookie": self.cookie(self.google_callback(), "memo_oauth")}
+        profile = {"kind": "human", "name": "Public name"}
+        self.settings["google_enabled"] = False
+        self.expect("POST", "/api/auth/google/register", profile, headers=signup, status=401)
+        self.settings["google_enabled"] = True
+        with patch("memo.store.time.time", return_value=10**10):
+            self.expect("POST", "/api/auth/google/register", profile, headers=signup, status=401)
+        self.assertIsNone(self.store.first_actor())
 
     def test_google_start_callback_session_and_replay_with_mocked_provider(self):
         self.google_settings()
@@ -531,6 +590,18 @@ class EndpointContract:
             failed = self.expect("GET", path, headers={"Cookie": self.cookie(start, "memo_oauth")}, status=303)
         self.assertEqual(failed.headers["location"], "/#auth=error")
         self.assertFalse(any(value.startswith("memo_session=") for value in failed.cookies))
+
+    def test_google_cancellation_consumes_state_without_exchanging_a_code(self):
+        self.google_settings()
+        start = self.expect("POST", "/api/auth/google/start", {})
+        state = parse_qs(urlsplit(start.body["authorize_url"]).query)["state"][0]
+        binding = {"Cookie": self.cookie(start, "memo_oauth")}
+        path = "/api/auth/google/callback?" + urlencode({"state": state})
+        for query in ("&error=access_denied&code=ignored", "&code=replay"):
+            response = self.expect("GET", path + query, headers=binding, status=303)
+            self.assertEqual(response.headers["location"], "/#auth=error")
+            self.assertEqual(self.cookie(response, "memo_oauth"), "memo_oauth=")
+        self.assertIsNone(self.store.first_actor())
 
 
 class HTTPEndpointTests(EndpointContract, unittest.TestCase):

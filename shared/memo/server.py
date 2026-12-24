@@ -17,7 +17,7 @@ from . import audit
 from .assets import ASSETS as PUBLIC_ASSETS, brand_assets
 from .events import configure, event, failure, finish_request, logger, rejection, runtime_settings, ui_event
 from .presentation import generated_assets, render_html
-from .auth import Auth, SESSION_SECONDS
+from .auth import Auth, GOOGLE_SECONDS, SESSION_SECONDS
 from .store import Problem, Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -140,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.security("rate_limited", self.request_actor)
             elif error.status == 403:
                 self.security("access_denied", self.request_actor)
-            if path in ("/api/auth/login", "/api/auth/confirm", "/api/auth/register", "/api/auth/password/reset"):
+            if path in ("/api/auth/login", "/api/auth/confirm", "/api/auth/register", "/api/auth/google/register", "/api/auth/password/reset"):
                 self.security("authentication_failed")
             elif error.status == 401 and self.headers.get("Authorization"):
                 self.security("invalid_token")
@@ -182,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
                     actor = self.actor()
                     cookies.append(self.record_visit())
                 snapshot = self.server.store.snapshot(actor_id=actor["id"] if actor else None, ranking="all", view="top", limit=10)
-                snapshot["auth"] = {"google_enabled": self.server.auth.mode == "cognito" and self.server.auth.settings.get("google_enabled", False), "local_email": self.server.auth.mode == "local", "development_login": self.server.auth.development_login_enabled}
+                snapshot["auth"] = self.server.auth.public_options()
                 body = render_html(body.decode(), self.server.config, snapshot, actor=actor,
                                    visit_recorded=bool(cookies), gpc=self.headers.get("Sec-GPC") == "1").encode()
             return self.respond(200, body, content_type, cookies=cookies)
@@ -193,7 +193,10 @@ class Handler(BaseHTTPRequestHandler):
             binding = self.cookies().get("memo_oauth")
             clear = self.cookie("memo_oauth", "", 0, "Lax")
             try:
-                result = self.server.auth.google_finish(params.get("code", [None])[0], params.get("state", [None])[0], binding.value if binding else None)
+                code = None if "error" in params else params.get("code", [None])[0]
+                result = self.server.auth.google_finish(code, params.get("state", [None])[0], binding.value if binding else None)
+                if "signup" in result:
+                    return self.redirect("/#auth=signup", [self.cookie("memo_oauth", result["signup"], GOOGLE_SECONDS)])
                 event("login", result["user"], method="google", request=self)
                 self.security("login", result["user"])
                 return self.redirect("/#auth=success", [clear, self.cookie("memo_session", result["access_token"], SESSION_SECONDS)])
@@ -232,7 +235,16 @@ class Handler(BaseHTTPRequestHandler):
             if action == "google/start":
                 result, binding = auth.google_start(data)
                 event("google/start", request=self)
-                return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, 600, "Lax")])
+                return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, GOOGLE_SECONDS, "Lax")])
+            if action == "google/register":
+                signup = self.cookies().get("memo_oauth")
+                result = auth.google_register(data, signup.value if signup else None)
+                event("register", result["user"], method="google", request=self)
+                self.security("register", result["user"])
+                event("login", result["user"], method="google", request=self)
+                self.security("login", result["user"])
+                return self.respond(200, {"user": result["user"]}, cookie=result["access_token"],
+                                    cookies=[self.cookie("memo_oauth", "", 0)])
             raise Problem("Not found", 404)
         if self.command == "GET" and path == "/api/activity":
             period = parse_qs(urlsplit(self.path).query).get("period", ["day"])[0]
@@ -268,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
             groups = snapshot["stats"]
             snapshot["stats"] = {key: sum(group[key] for group in groups.values()) for key in ("votes", "voters", "proposals")}
             snapshot["stats"]["by_kind"] = groups
-            snapshot["auth"] = {"google_enabled": self.server.auth.mode == "cognito" and self.server.auth.settings.get("google_enabled", False), "local_email": self.server.auth.mode == "local", "development_login": self.server.auth.development_login_enabled}
+            snapshot["auth"] = self.server.auth.public_options()
             return self.respond(200, snapshot, cookies=cookies)
         if write and actor and self.server.store.auth_get("ban:" + actor["id"]):
             raise Problem("Participation is temporarily suspended", 403)

@@ -4,7 +4,6 @@ Vote records and their per-item/per-actor counters change in one transaction.
 Directory records support consistent enumeration without full-table scans.
 """
 
-import hashlib
 import re
 import secrets
 import time
@@ -15,7 +14,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from . import audit
-from .store import SINGLE_VOTE_CONFLICT, Problem, Store, clean_text, clean_website_url, next_cursor, now, page_key, read_cursor
+from .store import SINGLE_VOTE_CONFLICT, Problem, Store, account_id, clean_text, clean_website_url, next_cursor, now, page_key, read_cursor
 
 
 class DynamoStore:
@@ -178,7 +177,7 @@ class DynamoStore:
     def account(self, identity, name, kind="human"):
         if kind not in ("human", "agent"):
             raise Problem("Choose Human or Agent")
-        actor_id = hashlib.sha256(identity.encode()).hexdigest()[:32]
+        actor_id = account_id(identity)
         if not self.actor_by_id(actor_id):
             self.initialize_totals()
             record = {"pk": f"ACTOR#{actor_id}", "sk": "PROFILE", "kind": kind, "name": clean_text(name, "Display name", 32), "active_votes": 0, "created_at": now()}

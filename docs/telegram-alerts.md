@@ -84,7 +84,8 @@ Each INFO action record has a source, event name and request details for HTTP ac
 | Event | Trigger | Extra server fields |
 | --- | --- | --- |
 | `visitor_added` | First recorded visit for a visitor cookie | None |
-| `register`, `confirm`, `resend` | Registration, email confirmation or code request | None |
+| `register` | Account registration | Actor fields and method for Google registration |
+| `confirm`, `resend` | Email confirmation or code request | None |
 | `password/forgot`, `password/reset` | Reset requested or completed | None |
 | `google/start` | Google sign-in started | None |
 | `login` | Successful sign-in | Actor fields and method |

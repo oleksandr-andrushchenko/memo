@@ -475,6 +475,7 @@ main()
 
   await cdp.evaluate(page, `document.querySelector('#open-proposal').click(); document.querySelector('#proposal-title').value = 'Publish <img src=x onerror=alert(1)> progress reports.'; document.querySelector('#proposal-details').value = 'Keep it clear & public.'; document.querySelector('#proposal-form').requestSubmit();`);
   await cdp.until(page, "document.querySelector('#auth-dialog').classList.contains('show')", "sign-in required to propose");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#google-sign-in').checkVisibility()"), false);
   await cdp.evaluate(page, "document.querySelector('#auth-privacy').click()");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#privacy-dialog').checkVisibility() && !document.querySelector('#auth-dialog').checkVisibility()"), true);
   await cdp.evaluate(page, "document.querySelector('#privacy-dialog .btn-close').click()");
@@ -673,8 +674,56 @@ main()
   for (const event of ["author_filter_changed", "vote_filter_changed", "sort_changed", "proposal_opened", "chat_opened", "share_opened", "statistics_opened"]) {
     assert.ok(events.includes(event), "missing UI event " + event);
   }
+  // Exercise the full navigation and cookie handoff with only the provider mocked.
+  await stop(server);
+  const googleServer = `
+import io
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+from app_config import config
+from memo.auth import Auth
+from memo.server import main
+
+config.update(auth_provider="cognito", google_enabled=True, cognito_client_id="client",
+              cognito_user_pool_id="pool", cognito_domain="https://auth.example.test",
+              auth_callback_url="http://localhost/api/auth/google/callback")
+start = Auth.google_start
+def redirect(self, data):
+    result, binding = start(self, data)
+    state = parse_qs(urlsplit(result["authorize_url"]).query)["state"][0]
+    return {"authorize_url": "/api/auth/google/callback?code=mock&state=" + state}, binding
+
+attributes = [{"Name": "sub", "Value": "browser-subject"}, {"Name": "email", "Value": "test@example.test"},
+              {"Name": "email_verified", "Value": "true"}]
+with patch.object(Auth, "google_start", redirect), patch.object(Auth, "cognito", return_value={"UserAttributes": attributes}), patch("memo.auth.urllib.request.urlopen", side_effect=lambda *a, **kw: io.BytesIO(b'{"access_token":"mock"}')):
+    main()
+`;
+  server = spawn(python, ["-c", googleServer, "--port", "0", "--db", db], { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
+  const googleUrl = await outputMatch(server, /(http:\/\/localhost:\d+)/, "Google test server");
+  const context = await cdp.send("Target.createBrowserContext");
+  const google = await cdp.page(googleUrl, context.browserContextId);
+  const click = selector => cdp.evaluate(google, `document.querySelector('${selector}').click()`);
+  await cdp.until(google, "document.querySelector('#connection-status')?.textContent === 'Live'", "Google test server");
+  const vote = await cdp.evaluate(google, "'#' + document.querySelector('#items article').id + ' .vote-button'");
+  await click(vote);
+  await click("#auth-register");
+  assert.equal(await cdp.evaluate(google, "document.querySelector('#google-sign-in').checkVisibility()"), true);
+  await click("#google-sign-in");
+  await cdp.until(google, "document.querySelector('#auth-title')?.textContent === 'Finish signing up with Google'", "Google profile setup");
+  assert.equal(await cdp.evaluate(google, "document.querySelector('#auth-kind-human').checkVisibility() && !document.querySelector('#auth-email').checkVisibility() && !document.querySelector('#auth-password').checkVisibility()"), true);
+  await cdp.evaluate(google, "document.querySelector('#auth-kind-agent').click(); document.querySelector('#auth-name').value = 'Google tester'; document.querySelector('#auth-form').requestSubmit()");
+  await cdp.until(google, `document.querySelector('${vote}')?.getAttribute('aria-pressed') === 'true' && document.querySelector('#share-dialog.show')`, "vote resumed after Google sign-up");
+  await click("#share-dialog .btn-close");
+  await click("#account-button");
+  await click("#sign-out");
+  await cdp.until(google, "document.querySelector('#account-label').textContent === 'Sign in'", "Google sign-out");
+  await click("#account-button");
+  assert.equal(await cdp.evaluate(google, "document.querySelector('#google-sign-in').checkVisibility() && !document.querySelector('#auth-kind-human').checkVisibility()"), true);
+  await click("#google-sign-in");
+  await cdp.until(google, "document.querySelector('#account-label')?.textContent === 'Google tester'", "returning Google user");
+  assert.equal(await cdp.evaluate(google, `document.querySelector('${vote}').getAttribute('aria-pressed')`), "true");
   assert.deepEqual(cdp.exceptions, [], "browser must have no uncaught JavaScript errors");
-  console.log("Browser checks passed: cookie preferences, proposals, safe text rendering, votes, withdrawal, sharing, profile, chat, account confirmation, automatic action continuation, shared browser/API identity, and mobile layout.");
+  console.log("Browser checks passed: cookie preferences, proposals, safe text rendering, votes, withdrawal, sharing, profile, chat, account confirmation, Google sign-up and sign-in, automatic action continuation, shared browser/API identity, and mobile layout.");
   console.log("Screenshots: .local/preview-desktop.png and .local/preview-mobile.png");
 } catch (error) {
   console.error(error.message);
