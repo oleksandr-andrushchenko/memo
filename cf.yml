@@ -40,6 +40,8 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       UserPoolName: !Sub '${DeploymentName}-users'
+      LambdaConfig:
+        Fn::If: [HasGoogle, {PreSignUp: !GetAtt SignUpFunction.Arn}, !Ref AWS::NoValue]
       UsernameAttributes: [email]
       UsernameConfiguration: {CaseSensitive: false}
       AutoVerifiedAttributes: [email]
@@ -62,6 +64,63 @@ Resources:
           - HasSES
           - {EmailSendingAccount: DEVELOPER, SourceArn: !Ref SESSourceArn, From: !Ref SESFromEmail}
           - {EmailSendingAccount: COGNITO_DEFAULT}
+  SignUpRole:
+    Type: AWS::IAM::Role
+    Condition: HasGoogle
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+  # Attach the pool-specific grant separately to avoid a pool/function/role cycle.
+  SignUpPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasGoogle
+    Properties:
+      Roles: [!Ref SignUpRole]
+      PolicyName: link-google
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [cognito-idp:ListUsers, cognito-idp:AdminGetUser, cognito-idp:AdminLinkProviderForUser]
+            Resource: !GetAtt UserPool.Arn
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !GetAtt SignUpLogGroup.Arn
+  SignUpLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasGoogle
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-signup'
+      RetentionInDays: 14
+  SignUpFunction:
+    Type: AWS::Lambda::Function
+    Condition: HasGoogle
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-signup'
+      Runtime: python3.12
+      Handler: memo.signup.handler
+      Role: !GetAtt SignUpRole.Arn
+      Timeout: 5
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref CodeBucketName
+        S3Key: !Ref ApiFuncS3Key
+      Environment:
+        Variables:
+          PYTHONPATH: /var/task/shared
+  SignUpPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasGoogle
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SignUpFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+      SourceAccount: !Ref AWS::AccountId
   GoogleProvider:
     Type: AWS::Cognito::UserPoolIdentityProvider
     Condition: HasGoogle

@@ -141,7 +141,12 @@ and the API. Register the stack's **GoogleRedirectURI** output ending in
 Cognito redirects back to `/api/auth/google/callback`. The flow uses a browser
 binding cookie, one-time state, and PKCE. The application checks the access
 token and email verification status through Cognito GetUser.
-Accounts are keyed by provider subject, never automatically merged by email
+Profiles are keyed by Cognito subject. On first Google sign-in, the pre-sign-up
+trigger links a verified Gmail address to an enabled, confirmed password account
+with the same verified address. Both methods then use the original profile.
+For other email domains, Google verification alone cannot establish current
+mailbox ownership. If the address is already registered, use the original
+sign-in method. Registering a password after Google sign-up is also blocked
 
 For production email delivery, optionally set `SES_SOURCE_ARN` and
 `SES_FROM_EMAIL`. Without them Cognito's default email delivery limits apply.
