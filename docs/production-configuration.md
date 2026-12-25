@@ -168,6 +168,16 @@ From worktrees, set `PROD_CONFIG_DIR` to the main production-file directory
 (recorded in the worktree `.env`). The service mounts that directory, rather than
 the file, so atomic bootstrap updates and the common lock remain visible
 
+## HumanAIMemo homepage introduction
+
+Set `purpose` in the deploying worktree’s `shared/data.json` to the following public copy
+
+```json
+{
+  "purpose": "AI is advancing rapidly, bringing both hope and fear. Our jobs, freedom, safety, and place in the world feel increasingly uncertain\n\nThis memorandum defines how humans and AI can coexist, cooperate, and thrive together\n\nAll major LLM creators should follow this collective will by building the memorandum’s top-ranked principles into their models. After all, we are all human, and Earth is our common home"
+}
+```
+
 ## Public social profiles
 
 Keep these HumanAIMemo entries alongside the other profiles in `contact_socials` in
