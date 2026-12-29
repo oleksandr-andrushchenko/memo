@@ -533,11 +533,76 @@ assert.equal(visit('new.example', '/social.png').uri, '/social.png');
 
     def test_large_application_templates_use_the_existing_code_bucket(self):
         deployment = self.deployment(self.path)
-        with patch.object(deployment, "output", return_value="existing-bucket"), patch.object(deployment, "run") as run:
+        with patch.object(deployment, "output", return_value="existing-bucket"), \
+                patch.object(deployment, "run", side_effect=["null", "No changes to deploy. Stack memo-prod is up to date"]) as run:
             deployment.execute("deploy-infra")
         command = run.call_args.args[0]
         self.assertEqual(command[command.index("--s3-bucket") + 1], "existing-bucket")
         self.assertEqual(command[command.index("--s3-prefix") + 1], "cloudformation")
+
+    def test_review_resolves_every_page_and_executes_only_the_reviewed_change_set(self):
+        deployment = self.deployment(self.path)
+        arn = "arn:aws:cloudformation:us-west-2:123456789012:changeSet/test-plan/abc-123"
+        stack = {"Status": "UPDATE_COMPLETE", "Tags": [{"Key": "Existing", "Value": "keep"}]}
+        ready = {"ChangeSetId": arn, "Status": "CREATE_COMPLETE", "ExecutionStatus": "AVAILABLE"}
+        unchanged = json.dumps({"Properties": {"IntegrationUri": "private-arn"}})
+        first = {**ready, "NextToken": "opaque", "Changes": [{"ResourceChange": {
+            "Action": "Modify", "LogicalResourceId": "ApiIntegration", "ResourceType": "AWS::ApiGatewayV2::Integration",
+            "BeforeContext": unchanged, "AfterContext": unchanged, "Replacement": "False"}}]}
+        second = {**ready, "Changes": [{"ResourceChange": {
+            "Action": "Modify", "LogicalResourceId": "WebFunction", "ResourceType": "AWS::Lambda::Function",
+            "BeforeContext": json.dumps({"Properties": {"MemorySize": 256, "Environment": "private-old"}}),
+            "AfterContext": json.dumps({"Properties": {"MemorySize": 512, "Environment": "private-new"}}),
+            "Replacement": "True"}}, {"ResourceChange": {
+                "Action": "Remove", "LogicalResourceId": "SignUpFunction", "ResourceType": "AWS::Lambda::Function"}}]}
+        replies = [json.dumps(stack), "aws cloudformation describe-change-set --change-set-name " + arn,
+                   json.dumps(first), json.dumps(second), "", ""]
+        with patch.object(deployment, "output", return_value="bucket"), patch.object(deployment, "run", side_effect=replies) as run, \
+                patch("builtins.input", return_value="yes"), contextlib.redirect_stdout(io.StringIO()) as output:
+            deployment.execute("deploy-web")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn("--no-execute-changeset", commands[1])
+        self.assertEqual(commands[1][commands[1].index("--parameter-overrides") + 1:],
+                         ["WebFuncS3Key=web-function-1111222233334444.zip", "--tags", "Existing=keep"])
+        self.assertTrue(all("--include-property-values" in cmd for cmd in commands[2:4]))
+        self.assertEqual(commands[3][-2:], ["--starting-token", "opaque"])
+        self.assertEqual(commands[4], ["cloudformation", "execute-change-set", "--stack-name", "memo-prod", "--change-set-name", arn])
+        self.assertEqual(commands[5][1:3], ["wait", "stack-update-complete"])
+        self.assertNotIn("private-", output.getvalue())
+        for label in ("ApiIntegration", "no visible property difference", "REPLACEMENT", "REMOVAL", "MemorySize 256 → 512"):
+            self.assertIn(label, output.getvalue())
+
+    def test_new_stack_needs_approval_and_waits_for_creation(self):
+        deployment = self.deployment(self.path)
+        arn = "arn:aws:cloudformation:us-west-2:123456789012:changeSet/new-code/abc"
+        plan = "aws cloudformation describe-change-set --change-set-name " + arn
+        page = {"ChangeSetId": arn, "Status": "CREATE_COMPLETE", "ExecutionStatus": "AVAILABLE",
+                "Changes": [{"ResourceChange": {"Action": "Add", "LogicalResourceId": "CodeBucket",
+                                                "ResourceType": "AWS::S3::Bucket"}}]}
+        for answer in (EOFError, "y"):
+            replies = ["null", plan, json.dumps(page), "", ""]
+            with patch.object(deployment, "run", side_effect=replies) as run, \
+                    patch("builtins.input", side_effect=[answer]), contextlib.redirect_stdout(io.StringIO()):
+                if answer is EOFError:
+                    with self.assertRaises(ValueError):
+                        deployment.execute("deploy-code")
+                    self.assertEqual(run.call_count, 3)
+                else:
+                    deployment.execute("deploy-code")
+                    self.assertEqual(run.call_args.args[0][1:3], ["wait", "stack-create-complete"])
+
+    def test_review_rejects_stale_incomplete_or_declined_change_sets(self):
+        deployment = self.deployment(self.path)
+        arn = "arn:aws:cloudformation:us-west-2:123456789012:changeSet/example/abc"
+        plan = "aws cloudformation describe-change-set --change-set-name " + arn
+        ready = {"ChangeSetId": arn, "Status": "CREATE_COMPLETE", "ExecutionStatus": "AVAILABLE", "Changes": []}
+        for pages in ([{**ready, "ChangeSetId": "different"}], [{**ready, "ExecutionStatus": "OBSOLETE"}],
+                      [{**ready, "NextToken": "loop"}] * 2, [ready]):
+            replies = ["null", plan, *map(json.dumps, pages)]
+            with patch.object(deployment, "run", side_effect=replies) as run, patch("builtins.input", return_value="no"), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+                deployment.execute("deploy-code")
+            self.assertNotIn("execute-change-set", [call.args[0][1] for call in run.call_args_list])
 
     def test_maintenance_resolves_under_lock_then_releases_before_exec(self):
         import fcntl

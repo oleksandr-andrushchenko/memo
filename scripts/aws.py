@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from change_sets import review
 from domain_redirects import deploy_redirects, public_zone, read_domains
 from production_config import (
     CONFIG_KEYS, LOCAL_KEYS, SECRET_KEYS, aws_json, bootstrap_values, cloud_values, read_env,
@@ -102,13 +103,15 @@ class Deployment:
             raise ValueError("APP_STAGE must be dev, test, or prod")
         self.stack = self.settings["AWS_STACK"]
 
-    def run(self, arguments, region=None, capture=False):
+    def run(self, arguments, region=None, capture=False, *, allow_missing_stack=False):
         command = ["aws", *arguments, "--profile", self.settings.get("AWS_PROFILE") or self.settings["AWS_PROJECT"], "--region", region or self.settings["AWS_REGION"], "--no-cli-pager"]
         if self.dry_run:
             print(json.dumps(command))
             return "dry-run-value"
         result = subprocess.run(command, text=True, capture_output=True)
         if result.returncode:
+            if allow_missing_stack and "ValidationError" in result.stderr and "does not exist" in result.stderr:
+                return "null"
             raise ValueError(f"AWS {arguments[0]} {arguments[1]} failed. Check login, permissions and stack status")
         if capture:
             return result.stdout.strip()
@@ -122,10 +125,40 @@ class Deployment:
             raise ValueError(f"Stack {stack} has no {key} output")
         return value
 
-    def deploy(self, template, stack, extra=(), region=None, template_bucket=None):
+    def deploy(self, template, stack, extra=(), region=None, template_bucket=None, *, code_only=False):
         settings = self.settings
+        region = region or settings["AWS_REGION"]
+        current = None
+        if not self.dry_run:
+            current = json.loads(self.run([
+                "cloudformation", "describe-stacks", "--stack-name", stack,
+                "--query", "Stacks[0].{Status:StackStatus,Tags:Tags}", "--output", "json",
+            ], region=region, capture=True, allow_missing_stack=True))
+        creating = not current or current["Status"] == "REVIEW_IN_PROGRESS"
+        if code_only and creating and not self.dry_run:
+            raise ValueError("Deploy the application stack before a single code update")
+        defaults = [f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}"]
+        tags = defaults if creating else [f"{tag['Key']}={tag['Value']}" for tag in current.get("Tags") or []]
         upload = ["--s3-bucket", template_bucket, "--s3-prefix", "cloudformation"] if template_bucket else []
-        self.run(["cloudformation", "deploy", "--template-file", str(ROOT / template), "--stack-name", stack, *upload, "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset", "--parameter-overrides", f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}", *extra, "--tags", f"Project={settings['AWS_PROJECT']}", f"Owner={settings['AWS_OWNER']}", f"Stage={settings['APP_STAGE']}"], region=region)
+        result = self.run([
+            "cloudformation", "deploy", "--template-file", str(ROOT / template), "--stack-name", stack, *upload,
+            "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset", "--no-execute-changeset",
+            "--parameter-overrides", *([] if code_only else defaults), *extra, *(["--tags", *tags] if tags else []),
+        ], region=region, capture=True)
+        if self.dry_run:
+            return
+        # The deploy command returns a suggested describe-change-set command, not JSON.
+        match = re.search(r"--change-set-name (arn:[a-z0-9-]+:cloudformation:[a-z0-9-]+:[0-9]+:changeSet/[A-Za-z0-9-]+/[A-Za-z0-9-]+)(?:\s|$)", result)
+        if not match:
+            if "No changes to deploy" in result:
+                print(f"No changes to deploy for {stack}")
+                return
+            raise ValueError("Missing CloudFormation change set ID")
+        change_set = match[1]
+        review(self.run, stack, change_set, region)
+        self.run(["cloudformation", "execute-change-set", "--stack-name", stack, "--change-set-name", change_set], region=region)
+        waiter = "stack-create-complete" if creating else "stack-update-complete"
+        self.run(["cloudformation", "wait", waiter, "--stack-name", stack], region=region)
 
     def require_domain(self):
         if not self.settings.get("DOMAIN_NAME") or not self.settings.get("HOSTED_ZONE_ID"):
@@ -177,7 +210,7 @@ class Deployment:
                 parameters.append(f"{target}FuncS3Key={target.lower()}-function-{version}.zip")
             if action != "deploy-infra":
                 bucket = self.output(self.stack + "-code", "CodeBucketName")
-                return self.deploy("cf.yml", self.stack, parameters, template_bucket=bucket)
+                return self.deploy("cf.yml", self.stack, parameters, template_bucket=bucket, code_only=True)
             domains, zones = self.domain_parameters()
             parameters.extend(domains)
             certificate = self.output(self.stack + "-cert", "CertificateArn", "us-east-1")

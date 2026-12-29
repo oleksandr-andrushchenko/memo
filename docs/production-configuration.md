@@ -114,6 +114,16 @@ voting, withdrawal and chat. Keep the previous revision and its settings availab
 until checks pass. For subsequent releases `make deployment` runs the full sequence
 under one lock
 
+Each stack deployment creates a [change set](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html)
+and reads [every page with property values](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/describe-change-set.html)
+before asking for approval. Existing stack tags are preserved. The terminal shows
+changed property names, selected safe values, removals and replacement risks.
+Review the full changes in the AWS console, including any dependent ARN
+reevaluations. Confirm that resource references still resolve as expected.
+Answer `yes` or `y` to execute the reviewed change set and wait for completion.
+Any other answer or closed input stops before execution. An empty change set
+needs no approval
+
 For the first release with separate web and API functions, run
 `make deploy-code-files` before `make deploy-infra`. The upload records
 `WEB_LAMBDA_CODE_TIMESTAMP` and `API_LAMBDA_CODE_TIMESTAMP` together after

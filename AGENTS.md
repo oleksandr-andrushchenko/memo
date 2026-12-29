@@ -37,6 +37,7 @@
 - Worktrees have independent local/test ports and share production configuration through a symlink. Use the existing worktree helper when asked to create one
 - Hold the shared production lock during configuration resolution and deployment; maintenance jobs release it after capturing their environment snapshot and must not claim the released lock
 - Never print raw provider exception details, request bodies, credentials, callback codes, or credential-bearing URLs. Log safe error types and return generic public failures
+- Before executing a CloudFormation change set, review all pages with property values, check removals, replacements and resolved references, and preserve unrelated parameters and stack tags. Keep sensitive values out of logs
 - CDN invalidation requires exact changed-file paths; never use `/*` or directory wildcards. Uploading/deploying does not authorize cache invalidation
 
 ## Review and delivery

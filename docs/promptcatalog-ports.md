@@ -6,6 +6,7 @@
 | `48521d2` | Skip message and chat author reads for HTML and closed chat. Poll only while chat is open, visible and online |
 | `41c8cb3` | Recover lost proposal and message responses with a per-account receipt written in the same transaction as the post |
 | `e20a85a` | Test registration through the proxy using temporary mail shared by the API and test containers |
+| `c917994` | Inspect all change set pages before approving a stack update and preserve unrelated settings |
 
 # PromptCatalog review through December 21, 2026
 
