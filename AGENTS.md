@@ -44,3 +44,56 @@
 - Leave changes unstaged and uncommitted for review unless explicitly instructed otherwise
 - Commits, pushes, merges, deployments, and publishing require explicit instructions for that action. Implementation requests and passing checks do not authorize them
 - When commits are requested, use concise imperative subjects and keep each focused on a logical concern. Describe behavior, validation, and any material limitations in pull requests
+
+## Syncing changes from sibling projects
+
+- For cross-project checks, syncs and ports, run `python3 scripts/sibling_sync.py`
+  for all siblings in the script's `SOURCES` by default. When the user names
+  a source, append only that sibling's directory name. Each project maintains
+  its own `SOURCES` list of directories relative to its parent. When porting
+  this workflow, preserve the destination's stack and local conventions.
+  Read committed changes from local `main` and leave sibling checkouts untouched.
+  Use the last 30 days for each first review unless a different window is
+  requested with `--since`. Then review changes since each source's last
+  successful port plus deferred items.
+  Keep all snapshots, proposals and checkpoints in ignored `.tmp/sibling-sync/`.
+  If a source or its history is unavailable, report it without resetting state
+- The script groups matching patches. Review the actual behavior across the
+  selected sources and HumanAIMemo, including follow-up fixes and reversions.
+  Group equivalent changes once and retain all relevant source references.
+  Use `Ported-from` trailers to trace earlier ports and changes returning to
+  their original project. Inspect the diff for new work even when a reference
+  matches. Never skip or combine changes solely because they share a reference
+- Apply all three checks before proposing a change and again before porting it
+  - **No regression.** Preserve stronger local behavior, safeguards, usability,
+    performance and maintainability. Adapt only the parts that improve quality.
+    Skip changes with unresolved regression risks
+  - **A real gap.** Exclude behavior already implemented here, even when the
+    code differs. For partial overlaps, consider only the missing improvement
+  - **Concrete value to HumanAIMemo.** Identify an existing project need,
+    how the change addresses it and how to verify the benefit. Skip speculative
+    features, cosmetic churn and changes whose benefits do not justify the cost.
+  Apply these checks to deferred items too. If nothing qualifies, say so
+- Present a numbered proposal of unique applicable changes with priority,
+  description, benefit, risks or dependencies and source commits. Wait for the
+  user's approval before editing. Adapt only approved changes to HumanAIMemo.
+  Leave them unstaged and uncommitted unless separately instructed
+- After an approved port succeeds, run `python3 scripts/sibling_sync.py SOURCE
+  --complete SHA` for each successfully ported source. Use the full `through`
+  SHA from its reviewed snapshot, never a newly resolved tip. Include
+  `--defer SHA` for each still-pending source commit, including partially
+  ported commits. Do not advance a source on a check, a proposal, an unsuccessful
+  port or a run with no approved changes from that source
+- When explicitly asked to commit ports, make one focused commit per independent
+  improvement, including its tests and documentation. Combine overlapping
+  implementations of the same improvement. Preserve the source subject and
+  description when accurate. For partial, adapted or combined ports, describe
+  the resulting local behavior, relevant adaptations and scope in the commit
+  message. Avoid generic sync titles
+- End each port commit message with a Git trailer block separated by a blank
+  line. Use one `Ported-from: Project@SHA` per contributing source commit,
+  with the stable project name and full reviewed commit ID. Retain distinct
+  upstream trailers relevant to the ported changes, including across multiple
+  hops. Exclude unrelated references from partial ports. Verify the trailers
+  against the reviewed sources before committing. Original work has no such
+  trailer
