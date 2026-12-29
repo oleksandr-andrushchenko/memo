@@ -44,6 +44,7 @@ services:
       timeout: 3s
       retries: 30
     volumes:
+      - test-mail:/app/.emails
       - ./tests/site-config.json:/app/shared/data.json:ro
       - ./tests/support:/test-support:ro
       - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
@@ -78,6 +79,7 @@ services:
         condition: service_healthy
     command: [tail, -f, /dev/null]
     volumes:
+      - test-mail:/app/.emails
       - ./tests/site-config.json:/app/shared/data.json:ro
       - ./tests/support:/test-support:ro
       - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
@@ -89,3 +91,10 @@ services:
     command: "-jar DynamoDBLocal.jar -inMemory -sharedDb"
 
 # No development files, credentials, or database volumes are mounted here.
+
+volumes:
+  test-mail:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=16m

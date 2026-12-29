@@ -97,7 +97,7 @@ tests: ## Run pytest and JS checks in an isolated Docker Compose stack
 	if [ $$status -eq 0 ]; then $(TEST_DC) exec -T tests python3 -m pytest -v /app/tests || status=$$?; fi; \
 	if [ $$status -eq 0 ]; then $(TEST_DC) exec -T tests node --test /app/tests/share.test.mjs /app/tests/feed.test.mjs /app/tests/auth.test.mjs /app/tests/forms.test.mjs || status=$$?; fi; \
 	if [ $$status -eq 0 ]; then $(TEST_DC) exec -T tests sh -c 'node --check --input-type=module < /app/static/scripts.js' || status=$$?; fi; \
-	$(TEST_DC) down || true; \
+	$(TEST_DC) down --volumes || status=$$?; \
 	exit $$status
 
 test: ## Run fast native Python tests (DynamoDB/service checks need their dependencies)

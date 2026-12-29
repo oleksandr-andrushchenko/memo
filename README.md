@@ -387,7 +387,9 @@ loopback and declared local services are allowed. Docker services share
 suite. Mock providers at their transport boundaries. The separate Chrome smoke test checks that
 initial scripts, styles and fonts load from the local origin.
 Functional tests call running services through `API_TEST_BASE_URL` and
-`WEB_TEST_BASE_URL`; fixture setup uses its own persistence client
+`WEB_TEST_BASE_URL`. Registration, confirmation and login go through the web proxy.
+The API and tests share a temporary in-memory mail volume for confirmation
+codes. Teardown removes the volume
 
 The suite covers concurrent duplicate votes, withdrawal, historical storage counters,
 rankings, persistence, credential separation, Lambda event/cookie handling, request

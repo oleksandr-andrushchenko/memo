@@ -98,16 +98,15 @@ class ServiceTests(unittest.TestCase):
                 return json.load(response)
 
         first, second = browser(), browser()
-        from app_config import create_store, load_config
-        from memo.auth import Auth
+        from app_config import create_store
         from auth_helpers import email_code
         store = create_store()
-        settings = load_config()
-        auth = Auth(store, settings)
+
         def account(client):
             data = {"email": f"{uuid.uuid4().hex}@example.test", "password": "a long service password", "kind": "human"}
-            auth.register(data)
-            auth.confirm({"email": data["email"], "code": email_code(settings["email_files_dir"], data["email"])})
+            self.assertTrue(request(client, "/api/auth/register", "POST", data)["confirmation_required"])
+            code = email_code(os.environ["EMAIL_FILES_DIR"], data["email"])
+            self.assertTrue(request(client, "/api/auth/confirm", "POST", {"email": data["email"], "code": code})["confirmed"])
             return request(client, "/api/auth/login", "POST", data)
         first_login, second_login = account(first), account(second)
         first_actor, second_actor = first_login["user"], second_login["user"]
