@@ -10,12 +10,13 @@ PAGE_SIZE = 10
 PROPOSAL_COLORS = ("gold", "silver", "bronze", "primary", "secondary", "success", "danger", "warning", "info", "light", "dark")
 
 
-def public_initial_state(snapshot, site):
-    """Only anonymous presentation data may be embedded in shared HTML."""
+def initial_state(snapshot, site, actor):
+    """Static builds stay anonymous even if the supplied snapshot contains account data."""
     snapshot = snapshot or {}
     fields = ("id", "title", "details", "author", "author_kind", "total_votes", "human_votes", "agent_votes", "created_at")
     items = [
-        {**{key: item[key] for key in fields}, "author_website": item.get("author_website", ""), "supported": 0}
+        {**{key: item[key] for key in fields}, "author_website": item.get("author_website", ""),
+         "supported": int(bool(actor and item.get("supported")))}
         for item in snapshot.get("items", [])[:PAGE_SIZE]
     ]
     groups = snapshot.get("stats", {})
@@ -26,12 +27,17 @@ def public_initial_state(snapshot, site):
     site = {key: value for key, value in normalize_site(site).items() if key in public_fields}
     total = int(snapshot.get("total_items", 0))
     auth = snapshot.get("auth", {})
-    return {"items": items, "actor": None, "config": site,
+    profile = None
+    if actor:
+        profile = {key: actor[key] for key in ("id", "name", "kind")}
+        profile["website_url"] = actor.get("website_url", "")
+    return {"items": items, "actor": profile, "config": site,
             "stats": {**{key: sum(group[key] for group in groups.values()) for key in ("votes", "voters", "proposals")}, "by_kind": groups},
             "messages": [], "shared_item": None, "total_items": total,
             "auth": {key: bool(auth.get(key, False)) for key in ("google_enabled", "local_email", "development_login")},
             "visitors": int(snapshot.get("visitors", 0)), "ranking": "all", "view": "top",
-            "offset": 0, "limit": PAGE_SIZE, "has_more": len(items) < total}
+            "offset": 0, "limit": PAGE_SIZE, "has_more": len(items) < total,
+            "next_cursor": snapshot.get("next_cursor")}
 
 
 def proposal_background(bands, rank):
@@ -230,7 +236,7 @@ def render_metadata(site):
     return "\n  " + "\n  ".join(tags) + "\n  "
 
 
-def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=False, gpc=False):
+def render_html(template, site, snapshot=None, *, actor=None, gpc=False):
     site = normalize_site(site)
     links = " ".join(
         f'<a class="dropdown-item d-flex align-items-center gap-2" href="{html.escape(link["url"])}" '
@@ -267,7 +273,7 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         "tagline": site.get("tagline", ""),
         "memo-title": site["title"],
         "memo-purpose": site["purpose"],
-        "account-label": actor["name"] if actor else ("Sign in" if visit_recorded else "Account"),
+        "account-label": actor["name"] if actor else "Sign in",
         "voting-instructions": site.get("voting_instructions") or (
             "Vote for as many principles as you like" if multiple_votes else "Vote for one principle at a time"
         ),
@@ -301,13 +307,7 @@ def render_html(template, site, snapshot=None, *, actor=None, visit_recorded=Fal
         r'(<button\b[^>]*\bid="sign-out"[^>]*?)(?: hidden)?>',
         lambda match: f'{match[1]}{"" if actor else " hidden"}>', template, count=1,
     )
-    initial = public_initial_state(snapshot, site)
-    initial["visit_recorded"] = visit_recorded
-    if actor is not None:
-        initial["actor"] = {key: actor[key] for key in ("id", "name", "kind")}
-        initial["actor"]["website_url"] = actor.get("website_url", "")
-        for item, source in zip(initial["items"], (snapshot or {}).get("items", [])):
-            item["supported"] = int(bool(source.get("supported")))
+    initial = initial_state(snapshot, site, actor)
     consideration = []
     if site.get("due_date"):
         due = date.fromisoformat(site["due_date"])

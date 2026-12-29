@@ -4,9 +4,10 @@ import unittest
 from unittest.mock import patch
 
 from memo import audit
+from memo.auth import Auth
 from pathlib import Path
 
-from memo.store import Problem, Store
+from memo.store import Problem, Store, digest
 
 
 class StoreTests(unittest.TestCase):
@@ -15,8 +16,8 @@ class StoreTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "test.sqlite3"
         self.store = Store(self.path)
-        self.human, self.human_token = self.store.create_actor("human", "Alex")
-        self.agent, self.agent_token = self.store.create_actor("agent", "Helper")
+        self.human = self.store.account("test:alex", "Alex")
+        self.agent = self.store.account("test:helper", "Helper", "agent")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
 
     def test_audit_replays_vote_changes_without_duplicate_retries_or_client_data(self):
@@ -130,28 +131,31 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot()["stats"]["human"]["votes"], 1)
 
     def test_human_and_agent_can_replace_or_remove_their_website(self):
-        for actor, token in ((self.human, self.human_token), (self.agent, self.agent_token)):
+        for actor in (self.human, self.agent):
             with self.subTest(kind=actor["kind"]):
                 actor_id = actor["id"]
                 self.store.rename(actor_id, actor["name"], website_url="https://first.example")
                 self.store.rename(actor_id, actor["name"], website_url="https://second.example")
                 self.store.rename(actor_id, "Updated name")
-                self.assertEqual(self.store.authenticate(token)["website_url"], "https://second.example")
+                self.assertEqual(self.store.actor_by_id(actor_id)["website_url"], "https://second.example")
                 self.store.rename(actor_id, "Updated name", website_url="")
                 self.assertEqual(self.store.actor_by_id(actor_id)["website_url"], "")
 
     def test_votes_survive_reopening_the_store(self):
         self.store.vote(self.agent["id"], self.item, True)
         reopened = Store(self.path)
-        self.assertEqual(reopened.authenticate(self.agent_token)["kind"], "agent")
+        self.assertEqual(reopened.actor_by_id(self.agent["id"])["kind"], "agent")
         self.assertEqual(reopened.snapshot()["items"][0]["agent_votes"], 1)
 
-    def test_credentials_are_hashed_and_invalid_tokens_rejected(self):
-        self.assertIsNone(self.store.authenticate("wrong"))
-        self.assertEqual(self.store.authenticate(self.human_token)["id"], self.human["id"])
-        with self.store.connection() as db:
-            stored = db.execute("SELECT token_hash FROM actors WHERE id=?", (self.human["id"],)).fetchone()[0]
-        self.assertNotEqual(stored, self.human_token)
+    def test_only_hashed_sessions_authenticate_and_logout_revokes_them(self):
+        auth = Auth(self.store, {"auth_provider": "local", "app_stage": "local"})
+        token = auth.issue_session(self.human)["access_token"]
+        self.assertIsNone(auth.authenticate("x" * 43))
+        self.assertEqual(auth.authenticate(token), self.human)
+        self.assertIsNone(self.store.auth_get("session:" + token))
+        self.assertNotIn(token, str(self.store.auth_get("session:" + digest(token))))
+        auth.logout(token)
+        self.assertIsNone(auth.authenticate(token))
 
     def test_chat_keeps_order_authorship_and_enforces_slow_mode(self):
         self.store.message(self.human["id"], "Hello, everyone!")
@@ -179,7 +183,7 @@ class StoreTests(unittest.TestCase):
 
     def test_newest_pagination_and_deep_link_outside_top_ten(self):
         for index in range(12):
-            actor, _ = self.store.create_actor("human", f"Person {index}")
+            actor = self.store.account(f"test:person-{index}", f"Person {index}")
             newest = self.store.create_item(actor["id"], f"Proposal number {index:02d} for review.")
         snapshot = self.store.snapshot(item_id=newest)
         self.assertEqual(len(snapshot["items"]), 10)
@@ -207,8 +211,8 @@ class StoreTests(unittest.TestCase):
     def test_common_ground_compares_shares_and_requires_both_groups(self):
         # Four human voters and two agent voters. A score of 75% beats 50%
         # even when both principles have five votes.
-        people = [self.human] + [self.store.create_actor("human", f"Human {i}")[0] for i in range(3)]
-        agents = [self.agent, self.store.create_actor("agent", "Agent B")[0]]
+        people = [self.human] + [self.store.account(f"test:human-{i}", f"Human {i}") for i in range(3)]
+        agents = [self.agent, self.store.account("test:agent-b", "Agent B", "agent")]
         balanced = self.store.create_item(self.agent["id"], "Balanced principle")
         other = self.store.create_item(self.human["id"], "One group only")
         for actor in people:

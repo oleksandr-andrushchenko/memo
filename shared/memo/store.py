@@ -3,7 +3,6 @@
 import hashlib
 import json
 import re
-import secrets
 import sqlite3
 import time
 import uuid
@@ -24,8 +23,12 @@ class Problem(Exception):
         self.status = status
 
 
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
 def account_id(identity):
-    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+    return digest(identity)[:32]
 
 
 def page_key(item, ranking):
@@ -172,29 +175,14 @@ class Store:
         finally:
             db.close()
 
-    def create_actor(self, kind="human", name="Visitor"):
-        if kind not in ("human", "agent"):
-            raise Problem("Unknown participant type")
-        name = clean_text(name, "Display name", 32)
-        token = secrets.token_urlsafe(32)
-        actor = {"id": uuid.uuid4().hex, "kind": kind, "name": name, "website_url": ""}
-        with self.connection(write=True) as db:
-            db.execute("INSERT INTO actors VALUES (?, ?, ?, ?, ?)", (
-                actor["id"], kind, name, self.token_hash(token), now(),
-            ))
-        return actor, token
-
-    @staticmethod
-    def token_hash(token):
-        return hashlib.sha256(token.encode()).hexdigest()
-
     def account(self, identity, name, kind="human"):
         if kind not in ("human", "agent"):
             raise Problem("Choose Human or Agent")
         actor_id = account_id(identity)
         name = clean_text(name, "Display name", 32)
         with self.connection(write=True) as db:
-            db.execute("INSERT OR IGNORE INTO actors VALUES (?, ?, ?, ?, ?)", (actor_id, kind, name, self.token_hash(secrets.token_urlsafe(32)), now()))
+            # Existing SQLite files require a unique token_hash. No credentials live on profiles.
+            db.execute("INSERT OR IGNORE INTO actors VALUES (?, ?, ?, ?, ?)", (actor_id, kind, name, actor_id, now()))
         return self.actor_by_id(actor_id)
 
     def actor_by_id(self, actor_id):
@@ -253,18 +241,7 @@ class Store:
 
     def visit(self, token):
         with self.connection(write=True) as db:
-            return db.execute("INSERT OR IGNORE INTO visitors VALUES (?)", (self.token_hash(token),)).rowcount > 0
-
-    def authenticate(self, token):
-        if not isinstance(token, str) or not token or len(token) > 200:
-            return None
-        with self.connection() as db:
-            row = db.execute(
-                """SELECT a.id, a.kind, a.name, COALESCE(w.url, '') AS website_url
-                   FROM actors a LEFT JOIN actor_websites w ON w.actor_id=a.id WHERE a.token_hash=?""",
-                (self.token_hash(token),),
-            ).fetchone()
-        return dict(row) if row else None
+            return db.execute("INSERT OR IGNORE INTO visitors VALUES (?)", (digest(token),)).rowcount > 0
 
     def rename(self, actor_id, name, *, website_url=None):
         name = clean_text(name, "Display name", 32)
@@ -395,7 +372,7 @@ class Store:
                 db.execute("INSERT INTO replies VALUES (?, ?)", (cursor.lastrowid, reply_to))
             return cursor.lastrowid
 
-    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search="", cursor=None):
+    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search="", cursor=None, *, include_chat=True):
         search = clean_text(search, "Search", 100, minimum=0).casefold()
         if author_kind not in ("all", "human", "agent"):
             raise Problem("Unknown proposal author type")
@@ -487,7 +464,7 @@ class Store:
                 LEFT JOIN replies r ON r.message_id=m.id
                 LEFT JOIN messages parent ON parent.id=r.parent_id
                 ORDER BY m.id DESC LIMIT 60
-            """)][::-1]
+            """)][::-1] if include_chat else []
             visitors = db.execute("SELECT COUNT(*) FROM visitors").fetchone()[0]
         return {
             "items": items, "shared_item": dict(shared) if shared else None,

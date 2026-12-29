@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -24,21 +27,57 @@ class ToolingTests(unittest.TestCase):
         settings = load_config({}, self.root / "site.json")
         site = build_site(self.root / "site", store=Store(self.root / "build.sqlite3"), settings=settings)
         self.assertEqual({path.name for path in site.iterdir()}, {"index.html", "styles.css", "scripts.js", "share.mjs", "feed.mjs", "auth.mjs", "forms.mjs", "favicon.svg", "favicon-48.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "social.png", "site.webmanifest", "robots.txt", "vendor"})
-        package = build_lambda(self.root / "code")
-        first = package.read_bytes()
-        self.assertEqual(build_lambda(self.root / "code").read_bytes(), first)
-        with zipfile.ZipFile(package) as archive:
-            self.assertIn("handler.py", archive.namelist())
-            self.assertIn(b'id="initial-state"', archive.read("web-lambda/index.html"))
-            local = Path(__file__).resolve().parents[1] / "shared/data.json"
-            self.assertEqual("shared/data.json" in archive.namelist(), local.is_file())
-            if local.is_file():
-                self.assertTrue(archive.read("shared/data.json") == local.read_bytes(), "Site settings differ")
-            self.assertIn("shared/memo/dynamo_store.py", archive.namelist())
-            for path in archive.namelist():
-                self.assertNotIn(".env", path)
-                self.assertNotIn("sqlite", path)
-                self.assertNotIn("__pycache__", path)
+        for target in ("api", "web"):
+            package = build_lambda(self.root / "code", target=target)
+            first = package.read_bytes()
+            self.assertEqual(build_lambda(self.root / "code", target=target).read_bytes(), first)
+            with zipfile.ZipFile(package) as archive:
+                root = Path(__file__).resolve().parents[1]
+                self.assertEqual(archive.read("handler.py"), (root / f"{target}-lambda/handler.py").read_bytes())
+                self.assertIn("shared/memo/lambda_adapter.py", archive.namelist())
+                self.assertNotIn("shared/memo/signup.py", archive.namelist())
+                if target == "api":
+                    self.assertNotIn("web-lambda/index.html", archive.namelist())
+                else:
+                    self.assertIn(b'id="initial-state"', archive.read("web-lambda/index.html"))
+                local = Path(__file__).resolve().parents[1] / "shared/data.json"
+                self.assertEqual("shared/data.json" in archive.namelist(), local.is_file())
+                if local.is_file():
+                    self.assertTrue(archive.read("shared/data.json") == local.read_bytes(), "Site settings differ")
+                self.assertIn("shared/memo/dynamo_store.py", archive.namelist())
+                for path in archive.namelist():
+                    self.assertNotIn(".env", path)
+                    self.assertNotIn("sqlite", path)
+                    self.assertNotIn("__pycache__", path)
+
+    def test_packaged_handlers_serve_only_their_own_routes(self):
+        support = Path(__file__).resolve().parent / "support"
+        for target in ("api", "web"):
+            directory = self.root / target
+            with zipfile.ZipFile(build_lambda(self.root, target=target)) as archive:
+                archive.extractall(directory)
+            # Import from the extracted ZIP in a fresh interpreter, with no checkout on the path.
+            subprocess.run([sys.executable, "-c", """
+import sys
+from handler import handler
+from network_guard import VIOLATIONS
+
+def request(path, method="GET"):
+    return handler({"rawPath": path, "headers": {"host": "memo.example"},
+                    "requestContext": {"http": {"method": method}}}, None)
+
+web = sys.argv[1] == "web"
+home = request("/api/home")
+assert home["statusCode"] == (200 if web else 404)
+assert request("/api/health")["statusCode"] == (404 if web else 200)
+if web:
+    assert 'id="initial-state"' in home["body"] and home["cookies"][0].startswith("memo_visitor=")
+    assert request("/api/home", "HEAD")["body"] == ""
+assert not VIOLATIONS
+""", target], cwd=directory, check=True, env={
+                "PYTHONPATH": os.pathsep.join((str(directory / "shared"), str(support))),
+                "MEMO_TEST_NETWORK_GUARD": "1", "MEMO_DB": str(directory / "test.sqlite3"),
+            })
 
     def test_central_config_uses_known_generic_site_settings_and_url_validation(self):
         site = self.root / "site.json"
@@ -79,7 +118,7 @@ class ToolingTests(unittest.TestCase):
 
     def test_deployment_uses_only_explicit_production_settings_without_shell_execution(self):
         env = self.root / ".env.prod"
-        env.write_text("AWS_STACK=memo-dev\nAWS_PROJECT=profile-example\nAWS_REGION=eu-west-1\nAWS_OWNER=$(not-a-shell-command)\nAPP_STAGE=dev\nAPP_ENV=dev\nDOMAIN_NAME=memo.example\nHOSTED_ZONE_ID=ZEXAMPLE\nAPI_LAMBDA_CODE_TIMESTAMP=0123456789abcdef\n")
+        env.write_text("AWS_STACK=memo-dev\nAWS_PROJECT=profile-example\nAWS_REGION=eu-west-1\nAWS_OWNER=$(not-a-shell-command)\nAPP_STAGE=dev\nAPP_ENV=dev\nDOMAIN_NAME=memo.example\nHOSTED_ZONE_ID=ZEXAMPLE\nAPI_LAMBDA_CODE_TIMESTAMP=0123456789abcdef\nWEB_LAMBDA_CODE_TIMESTAMP=1111222233334444\n")
         original = env.read_text()
         deployment = Deployment(env, dry_run=True, site_file=self.root / "data.json")
         output = io.StringIO()
@@ -88,6 +127,8 @@ class ToolingTests(unittest.TestCase):
         commands = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertTrue(all("profile-example" in command for command in commands))
         self.assertIn("Owner=$(not-a-shell-command)", commands[-1])
+        self.assertIn("ApiFuncS3Key=api-function-0123456789abcdef.zip", commands[-1])
+        self.assertIn("WebFuncS3Key=web-function-1111222233334444.zip", commands[-1])
         self.assertIn("eu-west-1", commands[-1])
         self.assertIn("us-east-1", commands[0])
         self.assertEqual(env.read_text(), original)

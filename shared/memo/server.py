@@ -16,9 +16,9 @@ from app_config import config, create_store
 from . import audit
 from .assets import ASSETS as PUBLIC_ASSETS, brand_assets
 from .events import configure, event, failure, finish_request, logger, rejection, runtime_settings, ui_event
-from .presentation import generated_assets, render_html
+from .presentation import PAGE_SIZE, generated_assets, render_html
 from .auth import Auth, GOOGLE_SECONDS, SESSION_SECONDS
-from .store import Problem, Store
+from .store import Problem, Store, digest
 
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = {"/": ("web-lambda/index.html", "text/html; charset=utf-8"), **PUBLIC_ASSETS}
@@ -57,7 +57,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def cookie(self, name, value, age, same_site="Strict"):
+    # Top-level GETs from shared links and OAuth redirects need the session and visitor cookies.
+    def cookie(self, name, value, age, same_site="Lax"):
         secure = "; Secure" if getattr(self.server, "secure_cookies", False) else ""
         return f"{name}={value}; HttpOnly; SameSite={same_site}; Path=/; Max-Age={age}{secure}"
 
@@ -164,9 +165,8 @@ class Handler(BaseHTTPRequestHandler):
             expected_origin = getattr(self.server, "allowed_origin", "") or f"http://{host}"
             if origin and origin != expected_origin:
                 raise Problem("Cross-origin writes are not allowed", 403)
-        # CloudFront requests anonymous HTML. The first live poll handles the visit and session.
-        public_home = path == "/api/home"
-        asset = ASSETS.get("/" if public_home else path)
+        homepage = path in ("/", "/api/home")
+        asset = ASSETS.get("/" if homepage else path)
         if self.command in ("GET", "HEAD") and not asset and not path.startswith("/api/"):
             generated = generated_assets(self.server.config).get(path)
             if generated:
@@ -176,27 +176,28 @@ class Handler(BaseHTTPRequestHandler):
             filename, content_type = asset
             body = (ROOT / filename).read_bytes()
             cookies = []
-            if path == "/" or public_home:
+            if homepage:
                 actor = None
-                if self.command == "GET" and not public_home:
+                if self.command == "GET":
                     actor = self.actor()
                     cookies.append(self.record_visit())
-                snapshot = self.server.store.snapshot(actor_id=actor["id"] if actor else None, ranking="all", view="top", limit=10)
+                snapshot = self.server.store.snapshot(actor_id=actor["id"] if actor else None, ranking="all",
+                                                      view="top", limit=PAGE_SIZE, include_chat=False)
                 snapshot["auth"] = self.server.auth.public_options()
                 body = render_html(body.decode(), self.server.config, snapshot, actor=actor,
-                                   visit_recorded=bool(cookies), gpc=self.headers.get("Sec-GPC") == "1").encode()
+                                   gpc=self.headers.get("Sec-GPC") == "1").encode()
             return self.respond(200, body, content_type, cookies=cookies)
         if self.command == "GET" and path == "/api/health":
             return self.respond(200, {"ok": True, "mode": self.server.config.get("mode", "local")})
         if self.command == "GET" and path == "/api/auth/google/callback":
             params = parse_qs(urlsplit(self.path).query)
             binding = self.cookies().get("memo_oauth")
-            clear = self.cookie("memo_oauth", "", 0, "Lax")
+            clear = self.cookie("memo_oauth", "", 0)
             try:
                 code = None if "error" in params else params.get("code", [None])[0]
                 result = self.server.auth.google_finish(code, params.get("state", [None])[0], binding.value if binding else None)
                 if "signup" in result:
-                    return self.redirect("/#auth=signup", [self.cookie("memo_oauth", result["signup"], GOOGLE_SECONDS)])
+                    return self.redirect("/#auth=signup", [self.cookie("memo_oauth", result["signup"], GOOGLE_SECONDS, "Strict")])
                 event("login", result["user"], method="google", request=self)
                 self.security("login", result["user"])
                 return self.redirect("/#auth=success", [clear, self.cookie("memo_session", result["access_token"], SESSION_SECONDS)])
@@ -235,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "google/start":
                 result, binding = auth.google_start(data)
                 event("google/start", request=self)
-                return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, GOOGLE_SECONDS, "Lax")])
+                return self.respond(200, result, cookies=[self.cookie("memo_oauth", binding, GOOGLE_SECONDS)])
             if action == "google/register":
                 signup = self.cookies().get("memo_oauth")
                 result = auth.google_register(data, signup.value if signup else None)
@@ -253,9 +254,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {"period": period, "rows": self.server.store.activity(period)})
         actor = self.actor()
         self.request_actor = actor
-        if self.command == "POST" and path == "/api/session":
-            self.body()
-            return self.respond(200, {"actor": actor}, cookies=[self.record_visit()])
         if self.command == "GET" and path == "/api/auth/me":
             return self.respond(200, {"user": actor})
         if self.command == "GET" and path == "/api/state":
@@ -266,7 +264,6 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise Problem("Invalid page offset or page size") from None
             cursor = params.get("cursor", [None])[0]
-            cookies = [self.record_visit()] if params.get("visit") == ["1"] and offset == 0 and not cursor else []
             snapshot = self.server.store.snapshot(
                 actor_id=actor["id"] if actor else None,
                 ranking=params.get("ranking", ["all"])[0],
@@ -274,18 +271,18 @@ class Handler(BaseHTTPRequestHandler):
                 author_kind=params.get("author_kind", ["all"])[0],
                 item_id=params.get("item", [None])[0],
                 search=params.get("q", [""])[0],
-                limit=limit, cursor=cursor,
+                limit=limit, cursor=cursor, include_chat=params.get("chat") != ["0"],
             )
             snapshot.update({"actor": actor, "config": self.server.config})
             groups = snapshot["stats"]
             snapshot["stats"] = {key: sum(group[key] for group in groups.values()) for key in ("votes", "voters", "proposals")}
             snapshot["stats"]["by_kind"] = groups
             snapshot["auth"] = self.server.auth.public_options()
-            return self.respond(200, snapshot, cookies=cookies)
+            return self.respond(200, snapshot)
         if write and actor and self.server.store.auth_get("ban:" + actor["id"]):
             raise Problem("Participation is temporarily suspended", 403)
         if self.command == "POST" and path == "/api/ui-events":
-            self.server.store.auth_rate("ui:" + Store.token_hash(addresses[-1]), 120, 60)
+            self.server.store.auth_rate("ui:" + digest(addresses[-1]), 120, 60)
             ui_event(self.body(), None, request=self)
             if self.headers.get("X-Memo-Analytics") == "1":
                 self.server.store.count_usage(self.client_details())

@@ -157,7 +157,7 @@ def operation(path):
         return "auth/" + path[10:]
     if re.fullmatch("/api/items/[a-f0-9]{32}/vote", path):
         return "vote"
-    if path in ("/api/items", "/api/messages", "/api/ui-events", "/api/profile", "/api/session",
+    if path in ("/api/items", "/api/messages", "/api/ui-events", "/api/profile",
                 "/api/auth/me", "/api/state", "/api/health", "/api/activity"):
         return path[5:]
     return "other"

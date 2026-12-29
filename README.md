@@ -50,19 +50,28 @@ this project's named `dynamodb-data` volume. The local HTML request also goes to
 the API so the configured heading and description are present before JavaScript
 loads. The first 10 most-popular proposals and their vote totals are also embedded
 in the HTML, so reading the initial results does not require JavaScript or an API
-request from the browser. The client reuses these cards, then starts live updates.
-Newest and All items load only when selected; scrolling loads more results
+request from the browser. The client reuses the cards and their pagination cursor.
+Scrolling or choosing **Load more principles** requests the next batch
 
-In production, CloudFront sends `/` and `/index.html` to the API Lambda as
-`/api/home`. Each request renders the current top ten from DynamoDB into uncached
-HTML. New proposals and votes appear on the next page load without a deployment.
-The HTML is anonymous. The first live request resolves the session and records
-the visit with `visit=1`. Locally the server handles both during page rendering
+In production, CloudFront rewrites `/` and `/index.html` to `/api/home`. The
+shared HTTP API routes that exact path to the web Lambda and all other
+`/api/*` requests to the API Lambda. The web Lambda accepts GET and HEAD only.
+Each GET resolves the session, records the visit and renders the current top
+ten from DynamoDB, including the signed-in participant’s votes. Session and
+visitor cookies use `SameSite=Lax` so top-level links and Google redirects carry
+them. The response is marked `no-store`. HEAD never records a visit
+
+An ordinary page load makes no browser API requests. A link to a principle
+outside the first ten needs one state request because URL fragments stay in
+the browser. The client also requests state if it cannot use the embedded
+results. A pending action can resume after sign-in. The same rendering path
+runs locally, and generated static HTML always excludes account and vote
+selections
 
 `make generate-site-files` captures the configured local store. Production
 `make deploy-site-files` still builds a static copy from the deployed public API
 for S3. CloudFront uses S3 for scripts, styles, fonts, images and crawl files.
-Changes to `web-lambda/index.html` require rebuilding and deploying the API Lambda
+Changes to `web-lambda/index.html` require rebuilding and deploying the web Lambda
 
 CSS, JS, HTML, and shared Python source
 are mounted locally; refresh the browser for browser changes and use `make restart`
@@ -91,12 +100,13 @@ Prefer Bootstrap 5.3 components and utility classes for layout, alignment, spaci
 New proposals start with zero votes. The site can allow votes on multiple proposals
 or limit each account to one active vote across the memo. Ranking uses all votes. Ties use oldest
 proposal first, then item ID. Proposals currently cannot be edited or deleted.
-Shared items outside the displayed list appear separately. Chat, statistics, and
-the entire loaded proposal list refresh about every two seconds; loading more
-does not reset the list on the next refresh. Rankings can move as votes change;
-the reader's visible proposal, expanded context, and chat draft are preserved.
-Chat follows new messages when you are at the bottom and preserves your position
-when reading older messages. Hidden tabs pause polling and refresh on return.
+Shared items outside the displayed list appear separately. Opening chat loads recent messages
+immediately. While chat is open, the tab is visible and the browser is online,
+the browser refreshes messages, statistics and the loaded proposals every two
+seconds. Closing chat stops polling. Filters, pagination and user actions still
+fetch the data they need. Reload to see other participants’ changes
+with chat closed. Chat follows new messages at the bottom and preserves your
+position when reading older messages.
 Each view starts with 10 proposals and grows in batches of 10 as you scroll
 
 ## Sign-in and confirmed accounts
@@ -141,12 +151,10 @@ and the API. Register the stack's **GoogleRedirectURI** output ending in
 Cognito redirects back to `/api/auth/google/callback`. The flow uses a browser
 binding cookie, one-time state, and PKCE. The application checks the access
 token and email verification status through Cognito GetUser.
-Profiles are keyed by Cognito subject. On first Google sign-in, the pre-sign-up
-trigger links a verified Gmail address to an enabled, confirmed password account
-with the same verified address. Both methods then use the original profile.
-For other email domains, Google verification alone cannot establish current
-mailbox ownership. If the address is already registered, use the original
-sign-in method. Registering a password after Google sign-up is also blocked
+Profiles use the Cognito user pool and subject. Cognito handles Google sign-in
+directly. Existing linked logins keep their profile. Memo never links new
+identities by matching email addresses, even for verified Gmail accounts.
+Use the original sign-in method to return to the same profile
 
 For production email delivery, optionally set `SES_SOURCE_ARN` and
 `SES_FROM_EMAIL`. Without them Cognito's default email delivery limits apply.
@@ -244,7 +252,7 @@ The browser keeps the existing `memo-analytics`, `memo-google-analytics` and
 `memo-microsoft-clarity` preferences. Saved refusals remain in effect. If a
 service is added after a choice, it stays off until selected. Global Privacy
 Control overrides saved choices. Unreadable storage disables automatic loading.
-Review default collection before release. Update the Lambda package and
+Review default collection before release. Update both Lambda packages and
 CloudFront policy before uploading the site
 
 Only `static/branding/document/` is tracked. For custom branding, copy its files
@@ -253,14 +261,14 @@ Add an optional `intro.svg` and set `"brand_icon": "site"` and `"intro_image": "
 in `shared/data.json`. Use letters, digits, underscores and hyphens for folder and file stems
 
 Keep a backup of the ignored files and provide them in the checkout that builds
-the site. Deploy the API configuration before building the site from its snapshot
+the site. Deploy both Lambda packages before building the site from its API snapshot
 
 Principle links use fragments, so they share the homepage preview and sitemap entry
 
 The SEO title and description also appear in social sharing metadata. Production
 uses `PUBLIC_URL` for the canonical URL. Non-production builds and pages without
-a public URL include a `noindex` tag. For production edits, rebuild the API
-configuration before building the static site, which uses the deployed API's copy.
+a public URL include a `noindex` tag. For production edits, deploy both Lambda packages
+before building the static site, which uses the deployed API’s copy.
 Set `due_date` to a calendar date (`YYYY-MM-DD`) and `considered_positions` to a
 positive integer. Both appear above the proposal list. The count refers to the
 top proposals by votes. Each setting is optional and defaults to `null`. The
@@ -322,6 +330,7 @@ login again when expired. Logout revokes the supplied bearer/browser session
 | POST | `/api/messages` | `{"text":"Hello everyone"}` |
 | PUT | `/api/profile` | `{"name":"Alex","website_url":"https://example.com"}` |
 
+Use `chat=0` on `GET /api/state` to skip chat reads and return an empty message list.
 Use `q` on `GET /api/state` to search titles and descriptions before pagination.
 Search is case-insensitive and accepts up to 100 characters. Send an optional
 `reply_to` with `POST /api/messages`, using the exact ID from a message in the
@@ -347,7 +356,7 @@ For the next ranked page, URL-encode `next_cursor` as `cursor`, keep the same
 view, ranking and author filter, and omit `offset`. A null cursor means there is
 no continuation or that the request uses text search or Common ground.
 Rankings can move while paging. The browser deduplicates results and refreshes
-the entire loaded window on the next poll
+the entire loaded window on the next refresh
 
 The optional `website_url` accepts one HTTP or HTTPS address. Send an empty
 string to clear it or omit the field to keep the current link. The link is public
@@ -411,7 +420,7 @@ credentials are required for these endpoint tests
 
 | API routes covered in both adapters | Behavior checked |
 | --- | --- |
-| `GET /api/health`, `GET /api/state`, `POST /api/session` | Public access, visitor-cookie reuse, statistics, sorting, pagination, deep links, invalid queries |
+| `GET /api/home`, `GET /api/health`, `GET /api/state` | Homepage session and visitor cookies, public access, statistics, sorting, pagination, deep links, invalid queries |
 | `POST /api/auth/register`, `/confirm`, `/resend`, `/login` | Registration, declaration, email confirmation, duplicate accounts, invalid/expired/replayed codes, wrong passwords, rate limits |
 | `POST /api/auth/password/forgot`, `/reset` | Recovery, invalid codes/passwords, preserved identity, revoked sessions |
 | `POST /api/auth/development-login` | First-user shortcut in local/dev/test, empty-database fallback, production denial and development-session rejection |
@@ -457,17 +466,17 @@ The deployment files follow the sibling naming conventions:
 ```text
 cf-cert.yml   DNS-validated CloudFront certificate (us-east-1)
 cf-code.yml   Retained, private, versioned Lambda code bucket
-cf.yml        Private S3, CloudFront, HTTP API, Python Lambda, DynamoDB, IAM, DNS
+cf.yml        Private S3, CloudFront, HTTP API, Python Lambdas, DynamoDB, IAM, DNS
 ```
 
 The homepage, static assets and `/api/*` share one CloudFront domain.
-CloudFront bypasses caching for homepage and API requests. S3 stays private behind Origin Access Control. No web Lambda is required.
+CloudFront bypasses caching for homepage and API requests. S3 stays private behind Origin Access Control.
 Docker Compose and Lambda use the same single-table DynamoDB implementation.
 Profiles, proposals, votes, chat messages, and application authentication records
 share the table's `pk` and `sk` keys. Website URLs live on profile items.
 Vote records and per-item and per-account counters change in one transaction.
-The Lambda runtime supplies boto3. The ZIP includes application code, the homepage
-template and site configuration
+The Lambda runtime supplies boto3. Both ZIPs include shared code and site
+configuration. Only the web ZIP includes the homepage template
 
 For a new installation, copy `.env.prod.example` to `.env.prod` and fill `AWS_STACK`, `AWS_PROJECT` (CLI profile),
 `AWS_REGION`, `AWS_OWNER`, `APP_STAGE`, `APP_ENV`, `DOMAIN_NAME`, and
@@ -476,7 +485,7 @@ packaged from `shared/data.json`, not inherited from local `.env`
 
 ```bash
 make generate-site-files    # .site-build
-make generate-code-files    # .code-build; deterministic, versioned ZIP
+make generate-code-files    # .code-build; deterministic, versioned API and web ZIPs
 make validate-infra         # Offline YAML/schema checks; needs scripts/requirements.txt
 make check-production-config  # Offline before migration, reads SSM afterwards
 make aws-login
@@ -489,16 +498,18 @@ make deploy-infra
 make deploy-site-files
 # make drop-cdn-cache CDN_PATHS='/ /index.html /scripts.js' # Exact changed files only
 # make deploy uploads/deploys without invalidating caches; request invalidation separately.
-# make deploy-api-lambda updates the API.
+# After the first combined deployment:
+# make deploy-web-lambda updates the homepage
+# make deploy-api-lambda updates the API
 ```
 
 `make get-infra`, `make get-code-infra`, and `make get-cert-infra` show stack events.
-`make clean` removes build output only. Uploading code records its content-derived
-version in `.env.prod`; infrastructure reads that exact version. Production
+`make clean` removes build output only. Uploads record content-derived web and API
+versions in `.env.prod`. A full infrastructure deployment uses both versions. Production
 settings are parsed as data, never sourced as shell code. AWS resources have not
 been deployed or validated against a live account here
 
-Live updates poll. DynamoDB rank queries load only the requested proposal bodies.
+Only open chat polls for updates. DynamoDB rank queries load only the requested proposal bodies.
 Search evaluates the directory to count exact matches. Ordinary indexed reads
 fetch profiles and vote state for the displayed proposals and chat authors.
 Aggregate counters share one item, which can become a write bottleneck. The default API throttle

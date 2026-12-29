@@ -26,7 +26,7 @@ class ProductionToolingTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.path = self.root / ".env.prod"
-        self.values = {"AWS_STACK": "memo-prod", "AWS_PROJECT": "example-profile", "AWS_REGION": "us-west-2", "AWS_OWNER": "Example owner", "APP_STAGE": "prod", "APP_ENV": "prod", "DOMAIN_NAME": "memo.example.test", "HOSTED_ZONE_ID": "ZEXAMPLE", "GOOGLE_CREDENTIALS_SECRET_ARN": "", "API_LAMBDA_CODE_TIMESTAMP": "0123456789abcdef"}
+        self.values = {"AWS_STACK": "memo-prod", "AWS_PROJECT": "example-profile", "AWS_REGION": "us-west-2", "AWS_OWNER": "Example owner", "APP_STAGE": "prod", "APP_ENV": "prod", "DOMAIN_NAME": "memo.example.test", "HOSTED_ZONE_ID": "ZEXAMPLE", "GOOGLE_CREDENTIALS_SECRET_ARN": "", "API_LAMBDA_CODE_TIMESTAMP": "0123456789abcdef", "WEB_LAMBDA_CODE_TIMESTAMP": "1111222233334444"}
         self.path.write_text("".join(f"{key}={value}\n" for key, value in self.values.items()))
         self.records = {}
         self.calls = []
@@ -196,9 +196,46 @@ class ProductionToolingTests(unittest.TestCase):
         with patch("aws.ROOT", self.root), patch.object(deployment, "output", return_value="bucket"), patch.object(deployment, "run"):
             (self.root / ".code-build").mkdir()
             (self.root / ".code-build/api-version").write_text("fedcba9876543210\n")
+            (self.root / ".code-build/web-version").write_text("aaaabbbbccccdddd\n")
             deployment.execute("upload-code")
         self.assertTrue(link.is_symlink())
         self.assertEqual(config.read_env(link)["API_LAMBDA_CODE_TIMESTAMP"], "fedcba9876543210")
+        self.assertEqual(config.read_env(link)["WEB_LAMBDA_CODE_TIMESTAMP"], "aaaabbbbccccdddd")
+
+    def test_failed_second_upload_preserves_both_versions(self):
+        deployment = self.deployment(self.path)
+        before = self.path.read_bytes()
+        (self.root / ".code-build").mkdir()
+        for name in ("web", "api"):
+            (self.root / f".code-build/{name}-version").write_text("fedcba9876543210")
+        with patch("aws.ROOT", self.root), patch.object(deployment, "output", return_value="bucket"), \
+                patch.object(deployment, "run", side_effect=[None, ValueError("upload failed")]):
+            with self.assertRaisesRegex(ValueError, "upload failed"):
+                deployment.execute("upload-code")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_upload_single_package_keeps_other_version(self):
+        deployment = self.deployment(self.path)
+        (self.root / ".code-build").mkdir()
+        for name in ("web", "api"):
+            previous = config.read_env(self.path)
+            (self.root / f".code-build/{name}-version").write_text("fedcba9876543210")
+            with patch("aws.ROOT", self.root), patch.object(deployment, "output", return_value="bucket"), \
+                    patch.object(deployment, "run") as run:
+                deployment.execute("upload-" + name)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-1], f"s3://bucket/{name}-function-fedcba9876543210.zip")
+            previous[f"{name.upper()}_LAMBDA_CODE_TIMESTAMP"] = "fedcba9876543210"
+            self.assertEqual(config.read_env(self.path), previous)
+
+    def test_targeted_deployment_omits_other_code_key(self):
+        deployment = self.deployment(self.path)
+        for name in ("web", "api"):
+            with patch.object(deployment, "output", return_value="existing"), patch.object(deployment, "deploy") as deploy:
+                deployment.execute("deploy-" + name)
+            keys = [value for value in deploy.call_args.args[2] if "FuncS3Key=" in value]
+            version = self.values[f"{name.upper()}_LAMBDA_CODE_TIMESTAMP"]
+            self.assertEqual(keys, [f"{name.title()}FuncS3Key={name}-function-{version}.zip"])
 
     def test_production_scripts_resolve_stack_resources_and_clear_local_credentials(self):
         self.migrate(True)
@@ -243,7 +280,7 @@ class ProductionToolingTests(unittest.TestCase):
         snapshot = {"view": "top", "ranking": "all", "offset": 0, "limit": 10, "items": [], "config": {}}
         with patch("aws.urllib.request.urlopen", return_value=io.BytesIO(json.dumps(snapshot).encode())) as fetch:
             self.assertEqual(fetch_initial_snapshot("https://memo.example.test/"), snapshot)
-            self.assertEqual(fetch.call_args.args[0], "https://memo.example.test/api/state?ranking=all&view=top&offset=0&limit=10")
+            self.assertEqual(fetch.call_args.args[0], "https://memo.example.test/api/state?ranking=all&view=top&offset=0&limit=10&chat=0")
         for payload in (b"invalid JSON", b"x" * 1_000_001, b'{"view":"newest"}'):
             with patch("aws.urllib.request.urlopen", return_value=io.BytesIO(payload)), self.assertRaises(ValueError):
                 fetch_initial_snapshot("https://memo.example.test/")
@@ -314,7 +351,7 @@ class ProductionToolingTests(unittest.TestCase):
         self.assertEqual(deploy.call_args.args[1], "new-name")
         self.assertIn("DeploymentName=new-name", deploy.call_args.args[2])
         resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
-        for logical_id in ("DynamoDBTable", "AuditTable", "SecurityTable", "UserPoolDomain", "ApiFunction"):
+        for logical_id in ("DynamoDBTable", "AuditTable", "SecurityTable", "UserPoolDomain", "ApiFunction", "WebFunction"):
             self.assertIn("${AWS::StackName}", str(resources[logical_id]["Properties"]))
         for logical_id in ("UserPool", "HttpApi", "SiteCachePolicy", "DisabledCachePolicy", "SecurityHeaders", "OriginAccessControl"):
             self.assertIn("${DeploymentName}", str(resources[logical_id]["Properties"]))
@@ -417,10 +454,11 @@ for (const host of ['old.example', 'www.old.example', 'WWW.NEW.EXAMPLE']) {
   }
 }
 assert.equal(visit('new.example', '/').uri, '/api/home');
+assert.equal(visit('new.example', '/index.html').uri, '/api/home');
 assert.equal(visit('new.example', '/social.png').uri, '/social.png');
 """, check=True, text=True)
 
-    def test_homepage_paths_use_uncached_api_rendering(self):
+    def test_homepage_paths_use_uncached_web_rendering(self):
         resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
         distribution = resources["Distribution"]["Properties"]["DistributionConfig"]
         self.assertNotIn("DefaultRootObject", distribution)
@@ -429,8 +467,32 @@ assert.equal(visit('new.example', '/social.png').uri, '/social.png');
         for path in ("/", "/index.html"):
             self.assertEqual(paths[path]["TargetOriginId"], "api")
             self.assertEqual(paths[path]["CachePolicyId"], "DisabledCachePolicy")
+            self.assertEqual(paths[path]["OriginRequestPolicyId"], "b689b0a8-53d0-40ab-baf2-68738e2966ac")
             self.assertEqual(paths[path]["FunctionAssociations"], paths["/api/*"]["FunctionAssociations"])
         self.assertIn("event.request.uri = '/api/home'", resources["ViewerAddress"]["Properties"]["FunctionCode"])
+
+        self.assertEqual(resources["WebRoute"]["Properties"]["RouteKey"], "ANY /api/home")
+        self.assertEqual(resources["WebIntegration"]["Properties"]["IntegrationUri"], "WebFunction.Arn")
+        self.assertTrue(resources["WebPermission"]["Properties"]["SourceArn"].endswith("/*/*/api/home"))
+        self.assertEqual(resources["WebFunction"]["Properties"]["Code"]["S3Key"], "WebFuncS3Key")
+        self.assertEqual({name for name, resource in resources.items() if resource["Type"] == "AWS::Lambda::Function"},
+                         {"ApiFunction", "WebFunction"})
+        self.assertNotIn("LambdaConfig", resources["UserPool"]["Properties"])
+        self.assertEqual(resources["GoogleProvider"]["Properties"]["UserPoolId"], "UserPool")
+        self.assertNotIn("AdminLinkProviderForUser", str(resources))
+        self.assertEqual(resources["WebFunction"]["Properties"]["Environment"], resources["ApiFunction"]["Properties"]["Environment"])
+        statements = resources["WebRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        writes = [entry for entry in statements if entry.get("Resource") == "DynamoDBTable.Arn" and "Condition" in entry]
+        self.assertEqual(len(writes), 1)
+        self.assertCountEqual(writes[0]["Action"], ["dynamodb:PutItem", "dynamodb:UpdateItem"])
+        self.assertEqual(writes[0]["Condition"], {
+            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["DIRECTORY#visitors", "STATS"]},
+            "Null": {"dynamodb:LeadingKeys": "false"},
+        })
+        grants = {entry["Resource"]: entry["Action"] for entry in statements if "Resource" in entry and "Condition" not in entry}
+        self.assertCountEqual(grants["DynamoDBTable.Arn"], ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"])
+        self.assertEqual(grants["SecurityTable.Arn"], "dynamodb:PutItem")
+        self.assertNotIn("AuditTable.Arn", grants)
 
     def test_https_and_access_log_policy_match_the_ported_practices(self):
         root = Path(__file__).resolve().parents[1]

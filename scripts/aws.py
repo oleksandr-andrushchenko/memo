@@ -26,7 +26,7 @@ def fetch_initial_snapshot(site_url):
     parsed = urlsplit(site_url)
     if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("The production snapshot requires an HTTPS site URL")
-    url = site_url.rstrip("/") + "/api/state?ranking=all&view=top&offset=0&limit=10"
+    url = site_url.rstrip("/") + "/api/state?ranking=all&view=top&offset=0&limit=10&chat=0"
     try:
         with urllib.request.urlopen(url, timeout=15) as response:
             payload = response.read(1_000_001)
@@ -152,26 +152,37 @@ class Deployment:
         if action == "deploy-cert":
             parameters, _ = self.domain_parameters()
             return self.deploy("cf-cert.yml", self.stack + "-cert", parameters, region="us-east-1")
-        if action == "upload-code":
-            version = (ROOT / ".code-build/api-version").read_text().strip()
-            if not re.fullmatch(r"[a-f0-9]{16}", version):
-                raise ValueError("Invalid code build version")
-            archive = ROOT / f".code-build/api-function-{version}.zip"
+        if action in ("upload-code", "upload-api", "upload-web"):
+            targets = ("api", "web") if action == "upload-code" else (action.removeprefix("upload-"),)
+            versions = {}
             bucket = self.output(self.stack + "-code", "CodeBucketName")
-            self.run(["s3", "cp", str(archive), f"s3://{bucket}/{archive.name}"])
+            for target in targets:
+                version = (ROOT / f".code-build/{target}-version").read_text().strip()
+                if not re.fullmatch(r"[a-f0-9]{16}", version):
+                    raise ValueError("Invalid code build version")
+                archive = ROOT / f".code-build/{target}-function-{version}.zip"
+                self.run(["s3", "cp", str(archive), f"s3://{bucket}/{archive.name}"])
+                versions[f"{target.upper()}_LAMBDA_CODE_TIMESTAMP"] = version
             if not self.dry_run:
-                state = read_env(self.path)
-                state["API_LAMBDA_CODE_TIMESTAMP"] = version
-                write_bootstrap(self.path, state)
+                write_bootstrap(self.path, {**read_env(self.path), **versions})
             return
-        if action == "deploy-infra":
-            parameters, zones = self.domain_parameters()
-            version = settings.get("API_LAMBDA_CODE_TIMESTAMP", "")
-            if not re.fullmatch(r"[a-f0-9]{16}", version):
-                raise ValueError("Run make deploy-code-files first to upload a versioned Lambda ZIP")
+        if action in ("deploy-infra", "deploy-api", "deploy-web"):
+            parameters = []
+            # Leave the other stack key unchanged even if its last upload never went live.
+            targets = ("Api", "Web") if action == "deploy-infra" else (action.removeprefix("deploy-").title(),)
+            for target in targets:
+                version = settings.get(f"{target.upper()}_LAMBDA_CODE_TIMESTAMP", "")
+                if not re.fullmatch(r"[a-f0-9]{16}", version):
+                    raise ValueError("Run make deploy-code-files first to upload both Lambda ZIPs")
+                parameters.append(f"{target}FuncS3Key={target.lower()}-function-{version}.zip")
+            if action != "deploy-infra":
+                bucket = self.output(self.stack + "-code", "CodeBucketName")
+                return self.deploy("cf.yml", self.stack, parameters, template_bucket=bucket)
+            domains, zones = self.domain_parameters()
+            parameters.extend(domains)
             certificate = self.output(self.stack + "-cert", "CertificateArn", "us-east-1")
             bucket = self.output(self.stack + "-code", "CodeBucketName")
-            self.deploy("cf.yml", self.stack, [f"DeploymentName={self.stack}", f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", *parameters, f"CertificateArn={certificate}", f"CodeBucketName={bucket}", f"ApiFuncS3Key=api-function-{version}.zip"], template_bucket=bucket)
+            self.deploy("cf.yml", self.stack, [f"DeploymentName={self.stack}", f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", *parameters, f"CertificateArn={certificate}", f"CodeBucketName={bucket}"], template_bucket=bucket)
             if zones:
                 deploy_redirects(self, zones)
             return
@@ -202,7 +213,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--paths", nargs="+", default=[], help="Exact changed-file paths; wildcards are not allowed")
     parser.add_argument("--expected-account")
-    parser.add_argument("action", choices=("check-config", "check-aws", "login", "deploy-cert", "get-cert", "deploy-code", "get-code", "upload-code", "deploy-infra", "get-infra", "upload-site", "invalidate"))
+    parser.add_argument("action", choices=("check-config", "check-aws", "login", "deploy-cert", "get-cert", "deploy-code", "get-code", "upload-code", "upload-api", "upload-web", "deploy-infra", "deploy-api", "deploy-web", "get-infra", "upload-site", "invalidate"))
     args = parser.parse_args()
     try:
         if args.dry_run and args.action in ("check-aws", "login"):

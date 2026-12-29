@@ -61,9 +61,14 @@ class DevTools {
     this.serial = 0;
     this.pending = new Map();
     this.exceptions = [];
+    this.apiRequests = new Map();
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
       if (message.method === "Runtime.exceptionThrown") this.exceptions.push(message.params.exceptionDetails);
+      if (message.method === "Network.requestWillBeSent") {
+        const url = new URL(message.params.request.url);
+        if (url.pathname.startsWith("/api/")) this.apiRequests.get(message.sessionId).push(url.pathname);
+      }
       const request = this.pending.get(message.id);
       if (!request) return;
       clearTimeout(request.timer);
@@ -87,6 +92,8 @@ class DevTools {
     const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
     await this.send("Runtime.enable", {}, sessionId);
     await this.send("Page.enable", {}, sessionId);
+    this.apiRequests.set(sessionId, []);
+    await this.send("Network.enable", {}, sessionId);
     if (initScript) {
       await this.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
       await this.send("Page.addScriptToEvaluateOnNewDocument", { source: initScript }, sessionId);
@@ -206,15 +213,24 @@ main()
     }
     await cdp.send("Target.disposeBrowserContext", context);
   }
+  const links = await cdp.send("Target.createBrowserContext");
+  const tall = await cdp.page(url, links.browserContextId);
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 2400, deviceScaleFactor: 1, mobile: false }, tall);
+  await cdp.until(tall, "document.readyState === 'complete' && document.querySelector('#load-sentinel')?.getBoundingClientRect().top < innerHeight", "tall homepage");
+  const anchor = await cdp.evaluate(tall, "document.querySelector('#items article:last-child').id");
+  const linked = await cdp.page(url + "/#" + anchor, links.browserContextId);
+  await cdp.until(linked, "document.readyState === 'complete' && scrollY > 0", "jump to a server-rendered principle");
+  await cdp.evaluate(linked, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+  assert.deepEqual(cdp.apiRequests.get(tall), [], "a tall viewport alone must not request more results");
+  assert.deepEqual(cdp.apiRequests.get(linked), [], "an initial fragment jump must not trigger pagination");
+  await cdp.send("Target.disposeBrowserContext", links);
   const page = await cdp.page(url, undefined, `
     const originalFetch = window.fetch.bind(window);
-    window.__requestedViews = [];
+    window.__chatRequests = [];
     window.__usedCursor = false;
     window.__uiEvents = [];
     ${mockAnalytics}
     window.__writeIndicators = [];
-    let held = false;
-    const gate = new Promise(resolve => { window.__releaseResults = resolve; });
     window.fetch = async (...args) => {
       const requestURL = new URL(args[0], location.href);
       if (requestURL.pathname === '/api/ui-events') {
@@ -223,12 +239,8 @@ main()
         window.__writeIndicators.push(document.querySelector('#request-spinner').checkVisibility());
       }
       if (requestURL.pathname === '/api/state') {
-        window.__requestedViews.push(requestURL.searchParams.get('view'));
+        window.__chatRequests.push(requestURL.searchParams.get('chat') !== '0');
         if (requestURL.searchParams.has('cursor')) window.__usedCursor = true;
-      }
-      if (!held && new URL(args[0], location.href).pathname === '/api/state') {
-        held = true;
-        await gate;
       }
       return originalFetch(...args);
     };
@@ -242,8 +254,9 @@ main()
       for (const element of elements) new MutationObserver(records => { window.__intro.mutations += records.length; }).observe(element, { childList: true, characterData: true, subtree: true });
     });
   `);
-  await cdp.until(page, "Boolean(window.__intro)", "introduction before live data");
-  assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length"), 10, "first-page cards must exist before the results API responds");
+  await cdp.until(page, "Boolean(window.__intro) && document.readyState === 'complete'", "homepage ready");
+  assert.deepEqual(cdp.apiRequests.get(page), [], "ordinary page load makes no API requests");
+  assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length"), 10, "first-page cards are ready without the API");
   assert.deepEqual(await cdp.evaluate(page, "[...document.querySelectorAll('#items .item-card')].map(card => getComputedStyle(card).backgroundColor)"),
     [...Array(5).fill("rgb(255, 240, 184)"), ...Array(5).fill("rgb(227, 232, 238)")], "initial gold and silver bands");
   assert.equal(await cdp.evaluate(page, `(() => {
@@ -349,21 +362,19 @@ main()
   assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD']"), true);
   const initialVotes = await cdp.evaluate(page, "Number(document.querySelector('#stat-votes').textContent)");
   assert.ok(initialVotes > 0, "initial HTML must contain vote statistics");
-  await cdp.evaluate(page, "window.__releaseResults()");
-  await cdp.until(page, "document.querySelector('#connection-status')?.textContent === 'Live'", "initial data");
   assert.equal(await cdp.evaluate(page, "getComputedStyle(document.querySelector('#connection-status')).display"), "flex", "live status keeps its layout utility");
-  assert.equal(await cdp.evaluate(page, "window.__initialCards.every((card, index) => document.querySelectorAll('#items .item-card')[index] === card)"), true, "hydration and the first unchanged live response must reuse static cards");
+  assert.equal(await cdp.evaluate(page, "window.__initialCards.every((card, index) => document.querySelectorAll('#items .item-card')[index] === card)"), true, "hydration must reuse static cards");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-content').open"), true, "hydration retains expanded details");
   await cdp.evaluate(page, "document.querySelector('#items .item-summary').click()");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-meta').checkVisibility()"), false, "clicking the title again hides item information");
   await cdp.evaluate(page, "document.activeElement.blur()");
-  assert.equal(await cdp.evaluate(page, "window.__requestedViews.every(view => view === 'top')"), true, "other tabs must not preload");
+  assert.deepEqual(await cdp.evaluate(page, "window.__chatRequests"), [], "no state refresh before chat or feed interaction");
   const intro = await cdp.evaluate(page, `({ ...window.__intro, after: ['#memo-title', '#memo-purpose'].map(selector => { const element = document.querySelector(selector); return { text: element.textContent, left: element.getBoundingClientRect().left, top: element.getBoundingClientRect().top }; }) })`);
   const artWidth = "document.querySelector('.intro-art').getBoundingClientRect().width";
   await cdp.until(page, "document.querySelector('.intro-art')?.naturalWidth > 0", "loaded intro illustration");
   const desktopArtWidth = await cdp.evaluate(page, artWidth);
   assert.ok(desktopArtWidth > 0);
-  assert.equal(intro.mutations, 0, "initial live data must not rewrite the heading or description");
+  assert.equal(intro.mutations, 0, "hydration must not rewrite the heading or description");
   assert.equal(await cdp.evaluate(page, "getComputedStyle(document.querySelector('#memo-purpose')).whiteSpace"), "pre-line", "preserve paragraph breaks in the introduction");
   const votingFits = `(() => {
     const line = document.querySelector('#voting-instructions');
@@ -396,6 +407,9 @@ main()
   assert.equal(await cdp.evaluate(page, "document.querySelector('#open-chat').getAttribute('aria-expanded')"), "false");
   await cdp.evaluate(page, "document.querySelector('#open-chat').click()");
   await cdp.until(page, "document.querySelector('#open-chat').getAttribute('aria-expanded') === 'true' && (matchMedia('(min-width: 992px)').matches || document.querySelector('#chat-drawer').classList.contains('show'))", "open responsive chat");
+  await cdp.until(page, "window.__chatRequests.at(-1) === true", "opening chat fetches messages immediately");
+  const openCount = await cdp.evaluate(page, "window.__chatRequests.length");
+  await cdp.until(page, `window.__chatRequests.length > ${openCount} && window.__chatRequests.at(-1)`, "open chat polls");
   await cdp.evaluate(page, "document.querySelector('#close-chat').click()");
   await cdp.until(page, "document.querySelector('#open-chat').getAttribute('aria-expanded') === 'false' && !document.querySelector('#chat-drawer').classList.contains('show')", "close responsive chat");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#statistics-content').classList.contains('show')"), false);
@@ -406,7 +420,7 @@ main()
   assert.equal(intro.before[1].text, publicState.config.purpose);
   assert.equal(await cdp.evaluate(page, "document.querySelector('#stat-votes').textContent"), String(initialVotes));
   assert.equal(await cdp.evaluate(page, "document.querySelector('#connection-status').textContent"), "Live");
-  await cdp.evaluate(page, "document.querySelector('#load-sentinel').scrollIntoView({block: 'center'})");
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 600, y: 500, deltaX: 0, deltaY: 900 }, page);
   await cdp.until(page, "document.querySelectorAll('#items .item-card').length >= 20", "automatic proposal loading on scroll");
   await cdp.evaluate(page, "document.querySelector('#load-more').click()");
   await cdp.until(page, "document.querySelectorAll('#items .item-card').length > 20", "proposals beyond all medal bands");
@@ -417,8 +431,11 @@ main()
     return [...card.classList].find(name => name.startsWith('bg-')) === expected;
   })`;
   assert.equal(await cdp.evaluate(page, colorBandsMatch), true, "live proposals use the configured colors by position");
-  await delay(2200);
-  assert.equal(await cdp.evaluate(page, "window.__intro.mutations"), 0, "polling must not rewrite the introduction");
+  const closedCount = await cdp.evaluate(page, "window.__chatRequests.length");
+  assert.equal(await cdp.evaluate(page, "window.__chatRequests.at(-1)"), false, "closed chat requests omit messages");
+  await delay(4300);
+  assert.equal(await cdp.evaluate(page, "window.__chatRequests.length"), closedCount, "closed chat stops periodic state requests");
+  assert.equal(await cdp.evaluate(page, "window.__intro.mutations"), 0, "updates must not rewrite the introduction");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#items .item-card').length >= 20"), true, "live refresh must retain loaded proposals");
   await cdp.evaluate(page, "window.scrollTo({ top: 0, behavior: 'instant' })");
 
@@ -565,9 +582,18 @@ main()
   await delay(2100); // Respect the two-second chat cooldown.
   await cdp.evaluate(page, "document.querySelector('#chat-message').value = 'Reply from browser'; document.querySelector('#chat-form').requestSubmit()");
   await cdp.until(page, "document.querySelector('#messages .message:last-child blockquote')?.textContent.includes('An API client joined')", "quoted chat reply");
+  const signedIn = await cdp.page(url);
+  await cdp.until(signedIn, "document.readyState === 'complete' && Boolean(document.querySelector('#items')?.dataset.signature)", "signed-in homepage");
+  assert.equal(await cdp.evaluate(signedIn, "document.querySelector('#sign-out').hidden"), false);
+  assert.deepEqual(cdp.apiRequests.get(signedIn), [], "signed-in page load makes no API requests");
+  await cdp.evaluate(signedIn, "document.querySelector('#load-more').click()");
+  await cdp.until(signedIn, "document.querySelectorAll('#items article').length >= 20", "pagination from the HTML cursor");
+  assert.equal(await cdp.evaluate(signedIn, "new URL(performance.getEntriesByType('resource').find(entry => entry.name.includes('/api/state?')).name).searchParams.has('cursor')"), true);
+  await cdp.send("Page.close", {}, signedIn);
   const { browserContextId } = await cdp.send("Target.createBrowserContext");
   const second = await cdp.page(`${url}/#item-${item}`, browserContextId);
-  await cdp.until(second, "document.querySelector('#connection-status')?.textContent === 'Live'", "second participant");
+  await cdp.until(second, `Boolean(document.querySelector('#item-${item} .vote-button'))`, "linked proposal outside the first page");
+  assert.deepEqual(cdp.apiRequests.get(second), ["/api/state"], "only the missing shared proposal needs a request");
   await cdp.evaluate(second, `document.querySelector('#item-${item} .vote-button').click()`);
   await cdp.until(second, "document.querySelector('#auth-dialog').classList.contains('show')", "sign-in required to vote");
   await cdp.evaluate(second, "document.querySelector('#auth-email').value = 'api-client@example.test'; document.querySelector('#auth-password').value = 'a long browser test password'; document.querySelector('#auth-form').requestSubmit();");
@@ -707,7 +733,7 @@ with patch.object(Auth, "google_start", redirect), patch.object(Auth, "cognito",
   const context = await cdp.send("Target.createBrowserContext");
   const google = await cdp.page(googleUrl, context.browserContextId);
   const click = selector => cdp.evaluate(google, `document.querySelector('${selector}').click()`);
-  await cdp.until(google, "document.querySelector('#connection-status')?.textContent === 'Live'", "Google test server");
+  await cdp.until(google, "Boolean(document.querySelector('#items')?.dataset.signature)", "Google test server");
   const vote = await cdp.evaluate(google, "'#' + document.querySelector('#items article').id + ' .vote-button'");
   await click(vote);
   await click("#auth-register");
@@ -736,5 +762,5 @@ with patch.object(Auth, "google_start", redirect), patch.object(Auth, "cognito",
   cdp?.socket.close();
   await stop(chrome);
   await stop(server);
-  await rm(scratch, { recursive: true, force: true });
+  await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
 }

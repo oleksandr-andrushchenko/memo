@@ -17,10 +17,10 @@ from unittest.mock import patch
 
 from app_config import load_config
 from auth_helpers import email_code
-from handler import handle_event
-from memo.auth import Auth, digest
+from memo.lambda_adapter import handle_event
+from memo.auth import Auth
 from memo.server import Handler
-from memo.store import Problem, Store
+from memo.store import Problem, Store, digest
 from test_http import MemorySocket
 
 
@@ -50,6 +50,14 @@ class EndpointContract:
             self.assertIsInstance(response.body.get("error"), str)
             self.assertTrue(response.body["error"])
         return response
+
+    @staticmethod
+    def payload(body):
+        if not body:
+            return None
+        if body.startswith("<!doctype html>"):
+            body = body.split('id="initial-state">')[1].split("</script>")[0]
+        return json.loads(body)
 
     def register(self):
         return self.expect("POST", "/api/auth/register", self.credentials)
@@ -86,13 +94,13 @@ class EndpointContract:
         headers = {"User-Agent": "Windows Firefox/127.0 private", "Accept-Language": "en-US",
                    "CloudFront-Viewer-Country": "DE", "Referer": "https://example.org/private"}
         with self.assertLogs("memo.events", "INFO") as logs:
-            self.expect("GET", "/api/state?visit=1&q=private", headers=headers)
+            self.expect("GET", "/api/home?q=private", headers=headers)
             self.expect("GET", "/api/private?code=private", headers={"User-Agent": "examplebot"}, status=401)
             self.expect("GET", "/api/auth/me", headers={"Authorization": "Bearer private"}, status=401)
             self.expect("POST", "/api/messages", {}, headers={"Cookie": "memo_session=private"}, status=401)
         visitor, unknown, token, session = logs.records
         self.assertEqual(json.loads(visitor.message)["request"], {
-            "method": "GET", "route": "/api/state", "client": "browser", "browser": "Firefox",
+            "method": "GET", "route": "/api/home", "client": "browser", "browser": "Firefox",
             "major": "127", "os": "Windows", "device": "desktop", "language": "en",
         })
         self.assertIn('GET https://memo.example/api/{unknown} HTTP/1.1" 401 ', unknown.access_line)
@@ -106,10 +114,11 @@ class EndpointContract:
 
     def test_access_lines_use_final_status_for_failed_visits_and_redirects(self):
         with self.assertLogs("memo.events", "INFO") as logs:
-            self.expect("GET", "/api/state?visit=1&view=invalid", status=400)
+            with patch.object(self.store, "snapshot", side_effect=Problem("Invalid page")):
+                self.expect("GET", "/api/home", status=400)
             self.expect("GET", "/api/auth/google/callback?code=private", status=303)
         visit, rejected, redirected = logs.records
-        self.assertIn('/api/state HTTP/1.1" 400 ', visit.access_line)
+        self.assertIn('/api/home HTTP/1.1" 400 ', visit.access_line)
         self.assertEqual(visit.access_line, rejected.access_line)
         self.assertIn('/api/auth/google/callback HTTP/1.1" 303 ', redirected.access_line)
         self.assertNotIn("private", redirected.access_line)
@@ -146,8 +155,8 @@ class EndpointContract:
         self.assertIsNone(self.expect("GET", "/api/auth/me").body["user"])
 
     def test_development_login_selects_first_stored_user_and_issues_normal_session(self):
-        first, _ = self.store.create_actor("agent", "First demo user")
-        second, _ = self.store.create_actor("human", "Later demo user")
+        first = self.store.account("test:first", "First demo user", "agent")
+        second = self.store.account("test:second", "Later demo user")
         login = self.expect("POST", "/api/auth/development-login", {"actor_id": second["id"]})
         self.assertEqual(login.body["user"], first)
         headers = self.bearer(login)
@@ -186,19 +195,18 @@ class EndpointContract:
             self.expect("GET", "/api/auth/me", headers=self.bearer(login))
 
     def test_visitor_session_reuses_cookie_without_creating_account(self):
-        public = self.expect("GET", "/api/state")
+        public = self.expect("GET", "/api/state?visit=1")
         self.assertEqual(public.body["visitors"], 0)
         self.assertFalse(public.cookies)
-        first = self.expect("GET", "/api/state?visit=1")
+        first = self.expect("GET", "/api/home")
         self.assertIsNone(first.body["actor"])
         self.assertEqual(first.body["visitors"], 1)
         cookie = self.cookie(first, "memo_visitor")
         self.assertIn("HttpOnly", first.cookies[0])
-        second = self.expect("GET", "/api/state?visit=1", headers={"Cookie": cookie})
+        second = self.expect("GET", "/api/home", headers={"Cookie": cookie})
         self.assertEqual(self.cookie(second, "memo_visitor"), cookie)
         self.assertEqual(second.body["visitors"], 1)
-        legacy = self.expect("POST", "/api/session", {}, headers={"Cookie": cookie})
-        self.assertEqual(self.cookie(legacy, "memo_visitor"), cookie)
+        self.assertIn("SameSite=Lax", first.cookies[0])
         self.assertEqual(self.expect("GET", "/api/state").body["visitors"], 1)
 
     def test_register_confirm_login_me_and_logout_revoke_only_that_session(self):
@@ -207,6 +215,7 @@ class EndpointContract:
         self.assertEqual(login.body["token_type"], "Bearer")
         self.assertEqual(login.body["expires_in"], 604800)
         headers = self.bearer(login)
+        self.assertIn("SameSite=Lax", login.cookies[0])
         cookie = {"Cookie": self.cookie(login, "memo_session")}
         second = self.expect("POST", "/api/auth/login", self.credentials)
         for auth in (headers, cookie):
@@ -249,7 +258,7 @@ class EndpointContract:
         self.assertIn("Confirm your email", denied.body["error"])
         self.assertNotIn("access_token", denied.body)
         self.assertFalse(denied.cookies)
-        visitor = self.expect("POST", "/api/session", {})
+        visitor = self.expect("GET", "/api/home")
         headers = {"Cookie": self.cookie(visitor, "memo_visitor")}
         self.assertIsNone(visitor.body["actor"])
         for method, path, body in (
@@ -439,9 +448,9 @@ class EndpointContract:
             ({"Content-Type": "text/plain"}, {}, 415),
             ({}, [], 400), ({}, {"padding": "x" * 8192}, 413),
         ]:
-            self.expect("POST", "/api/session", body, headers=headers, status=status)
+            self.expect("POST", "/api/auth/login", body, headers=headers, status=status)
         for raw, status in ((b"{", 400), (b"\xff", 400), (b"", 413)):
-            self.expect("POST", "/api/session", raw=raw, status=status)
+            self.expect("POST", "/api/auth/login", raw=raw, status=status)
 
     def test_unknown_routes_and_wrong_methods_do_not_mutate(self):
         headers = self.bearer(self.login())
@@ -571,7 +580,8 @@ class EndpointContract:
             self.assertIn(b"code_verifier=", exchange.call_args.args[0].data)
         self.assertEqual(callback.headers["location"], "/#auth=success")
         self.assertTrue(any("memo_oauth=;" in value and "Max-Age=0" in value for value in callback.cookies))
-        user = self.expect("GET", "/api/auth/me", headers={"Cookie": self.cookie(callback, "memo_session")}).body["user"]
+        self.assertIn("SameSite=Lax", next(value for value in callback.cookies if value.startswith("memo_session=")))
+        user = self.expect("GET", "/api/home", headers={"Cookie": self.cookie(callback, "memo_session")}).body["actor"]
         self.assertEqual(user["kind"], "agent")
         replay = self.expect("GET", path, headers=binding, status=303)
         self.assertEqual(replay.headers["location"], "/#auth=error")
@@ -615,7 +625,7 @@ class HTTPEndpointTests(EndpointContract, unittest.TestCase):
         response = http.client.HTTPResponse(MemorySocket(bytes(transport.outgoing)))
         response.begin()
         raw_body = response.read()
-        return SimpleNamespace(status=response.status, headers={key.lower(): value for key, value in response.getheaders()}, cookies=response.headers.get_all("Set-Cookie", []), body=json.loads(raw_body) if raw_body else None)
+        return SimpleNamespace(status=response.status, headers={key.lower(): value for key, value in response.getheaders()}, cookies=response.headers.get_all("Set-Cookie", []), body=self.payload(raw_body.decode()))
 
 
 class LambdaEndpointTests(EndpointContract, unittest.TestCase):
@@ -630,5 +640,5 @@ class LambdaEndpointTests(EndpointContract, unittest.TestCase):
         parts = urlsplit(path)
         values = {"host": "memo.example", "origin": "https://memo.example", "content-type": "application/json", "x-memo-request": "1", **{key.lower(): value for key, value in (headers or {}).items()}}
         cookies = values.pop("cookie", "")
-        response = handle_event({"version": "2.0", "rawPath": parts.path, "rawQueryString": parts.query, "headers": values, "requestContext": {"http": {"method": method, "protocol": "HTTP/1.1"}}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True, "cookies": cookies.split("; ") if cookies else []}, self.store, self.settings)
-        return SimpleNamespace(status=response["statusCode"], headers={key.lower(): value for key, value in response["headers"].items()}, cookies=response.get("cookies", []), body=json.loads(response["body"]) if response["body"] else None)
+        response = handle_event({"version": "2.0", "rawPath": parts.path, "rawQueryString": parts.query, "headers": values, "requestContext": {"http": {"method": method, "protocol": "HTTP/1.1"}}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True, "cookies": cookies.split("; ") if cookies else []}, self.store, self.settings, web=parts.path == "/api/home")
+        return SimpleNamespace(status=response["statusCode"], headers={key.lower(): value for key, value in response["headers"].items()}, cookies=response.get("cookies", []), body=self.payload(response["body"]))

@@ -5,7 +5,6 @@ Directory records support consistent enumeration without full-table scans.
 """
 
 import re
-import secrets
 import time
 import uuid
 
@@ -14,7 +13,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from . import audit
-from .store import SINGLE_VOTE_CONFLICT, Problem, Store, account_id, clean_text, clean_website_url, next_cursor, now, page_key, read_cursor
+from .store import SINGLE_VOTE_CONFLICT, Problem, account_id, clean_text, clean_website_url, digest, next_cursor, now, page_key, read_cursor
 
 
 class DynamoStore:
@@ -239,7 +238,7 @@ class DynamoStore:
             raise
 
     def visit(self, token):
-        key = {"pk": "DIRECTORY#visitors", "sk": Store.token_hash(token)}
+        key = {"pk": "DIRECTORY#visitors", "sk": digest(token)}
         if self.get(**key):
             return
         self.initialize_totals()
@@ -249,31 +248,6 @@ class DynamoStore:
         except ClientError:
             if not self.get(**key):
                 raise
-
-    def create_actor(self, kind="human", name="Visitor"):
-        if kind not in ("human", "agent"):
-            raise Problem("Unknown participant type")
-        name = clean_text(name, "Display name", 32)
-        actor_id = uuid.uuid4().hex
-        token = secrets.token_urlsafe(32)
-        profile = {"pk": f"ACTOR#{actor_id}", "sk": "PROFILE", "kind": kind, "name": name, "active_votes": 0, "created_at": now()}
-        self.initialize_totals()
-        self.transact([
-            self.totals_action(**{kind + "_participants": 1}),
-            self.put_action(profile),
-            self.put_action({"pk": f"TOKEN#{Store.token_hash(token)}", "sk": "TOKEN", "actor_id": actor_id}),
-            self.put_action({"pk": "DIRECTORY#actors", "sk": actor_id}),
-        ])
-        return self.actor_view(profile), token
-
-    def authenticate(self, token):
-        if not isinstance(token, str) or not token or len(token) > 200:
-            return None
-        mapping = self.get(f"TOKEN#{Store.token_hash(token)}", "TOKEN")
-        if not mapping:
-            return None
-        profile = self.get(f"ACTOR#{mapping['actor_id']}", "PROFILE")
-        return self.actor_view(profile) if profile else None
 
     def rename(self, actor_id, name, *, website_url=None):
         name = clean_text(name, "Display name", 32)
@@ -581,7 +555,7 @@ class DynamoStore:
         common = sorted(human.keys() & agent.keys(), key=lambda key: (-min(human[key], agent[key]), key))
         return {identifier for _, identifier in common[offset:offset + limit]}, len(common)
 
-    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search="", cursor=None):
+    def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search="", cursor=None, *, include_chat=True):
         search = clean_text(search, "Search", 100, minimum=0).casefold()
         if author_kind not in ("all", "human", "agent"):
             raise Problem("Unknown proposal author type")
@@ -610,7 +584,7 @@ class DynamoStore:
         else:
             ids = {row["sk"] for row in self.query("DIRECTORY#items")}
         records = self.batch([{"pk": f"ITEM#{identifier}", "sk": "ITEM"} for identifier in ids])
-        chat = self.query("CHAT#main", limit=60, reverse=True)
+        chat = self.query("CHAT#main", limit=60, reverse=True) if include_chat else []
         authors = {row["actor_id"] for row in records + chat}
         actors = self.batch([{"pk": "ACTOR#" + identifier, "sk": "PROFILE"} for identifier in authors],
                             ("pk", "kind", "name", "website_url"))

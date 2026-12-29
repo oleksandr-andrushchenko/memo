@@ -66,7 +66,7 @@ The handler sends one notification per eligible log record. A repeated vote with
 Telegram shows each request event on one line. The access log fields give the method, destination, HTTP version, response status and browser summary. The trailing JSON holds the event, client type, country, language, request ID, project and UTC time when available
 
 ```text
-🔵 [prod] INFO app: - - "GET https://humanaimemo.org/api/state HTTP/1.1" 200 - "-" "Chrome 137 Windows desktop" {"event":"New browser visitor","client":"browser","country":"KR","language":"en","request_id":"example-id","project":"Human–AI Memorandum","time":"2026-12-24T02:35:51Z"}
+🔵 [prod] INFO app: - - "GET https://humanaimemo.org/api/home HTTP/1.1" 200 - "-" "Chrome 137 Windows desktop" {"event":"New browser visitor","client":"browser","country":"KR","language":"en","request_id":"example-id","project":"Human–AI Memorandum","time":"2026-12-24T02:35:51Z"}
 ```
 
 A dash marks a withheld or unavailable field, including the client IP, user identity, response size and referrer. The destination combines the configured public origin with a recognized route. Without a configured origin, the alert uses the route alone. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use `request_id` to find the API Gateway access log entry in CloudWatch

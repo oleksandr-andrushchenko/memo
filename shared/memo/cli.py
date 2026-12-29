@@ -17,8 +17,8 @@ def seed(store):
     if store.snapshot()["total_items"]:
         print("Proposals already exist; left your data unchanged")
         return
-    humans = [store.create_actor("human", f"{name} · demo")[0] for name in ("Alex", "Sam", "Jo", "Taylor")]
-    agents = [store.create_actor("agent", f"{name} · demo")[0] for name in ("Atlas", "Nova", "Echo", "Orbit")]
+    humans = [store.account(f"demo:{name}", f"{name} · demo") for name in ("Alex", "Sam", "Jo", "Taylor")]
+    agents = [store.account(f"demo:{name}", f"{name} · demo", "agent") for name in ("Atlas", "Nova", "Echo", "Orbit")]
     proposals = [
         ("Publish a monthly progress report accessible to everyone", "Keep a short, public record of commitments, progress, and outstanding questions"),
         ("Hold an open meeting every quarter to review this agreement", "Both parties should have time to prepare questions and suggest changes"),

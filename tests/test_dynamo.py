@@ -29,8 +29,8 @@ class DynamoTests(test_store.StoreTests):
             KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
         )
         self.store = DynamoStore("contract_test")
-        self.human, self.human_token = self.store.create_actor("human", "Alex")
-        self.agent, self.agent_token = self.store.create_actor("agent", "Helper")
+        self.human = self.store.account("test:alex", "Alex")
+        self.agent = self.store.account("test:helper", "Helper", "agent")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
 
     def test_production_style_tables_keep_audit_and_security_out_of_application_table(self):
@@ -48,6 +48,16 @@ class DynamoTests(test_store.StoreTests):
         self.assertEqual(len(store.security_events(history[0]["at"][:10])), 2)
         self.assertEqual(store.query("AUDIT#" + item), [])
         self.assertEqual(store.query("SECURITY#" + history[0]["at"][:10]), [])
+
+    def test_homepage_skips_chat_and_chat_only_authors(self):
+        self.store.message(self.agent["id"], "Chat only")
+        with patch.object(self.store, "query", wraps=self.store.query) as query, \
+                patch.object(self.store, "batch", wraps=self.store.batch) as batch:
+            snapshot = self.store.snapshot(ranking="all", include_chat=False)
+        self.assertEqual(snapshot["messages"], [])
+        self.assertEqual(snapshot["items"], self.store.snapshot(ranking="all")["items"])
+        self.assertNotIn("CHAT#main", [call.args[0] for call in query.call_args_list])
+        self.assertNotIn(self.agent["id"], str(batch.call_args_list))
 
     def test_concurrent_duplicate_votes_count_once(self):
         self.run_concurrent(super().test_concurrent_duplicate_votes_count_once)
@@ -100,7 +110,7 @@ class DynamoTests(test_store.StoreTests):
 
     def test_page_reads_only_visible_profiles_and_votes(self):
         store = self.store
-        store.create_actor("agent", "Unrelated")
+        store.account("test:other", "Unrelated", "agent")
         store.message(self.agent["id"], "In chat")
         store.create_item(self.human["id"], "A second proposal")
         cursor = store.snapshot(limit=1)["next_cursor"]
@@ -150,13 +160,5 @@ class DynamoTests(test_store.StoreTests):
     def test_votes_survive_reopening_the_store(self):
         self.store.vote(self.agent["id"], self.item, True)
         reopened = DynamoStore("contract_test")
-        self.assertEqual(reopened.authenticate(self.agent_token)["kind"], "agent")
+        self.assertEqual(reopened.actor_by_id(self.agent["id"])["kind"], "agent")
         self.assertEqual(reopened.snapshot()["items"][0]["agent_votes"], 1)
-
-    def test_credentials_are_hashed_and_invalid_tokens_rejected(self):
-        from memo.store import Store
-        self.assertIsNone(self.store.authenticate("wrong"))
-        self.assertEqual(self.store.authenticate(self.human_token)["id"], self.human["id"])
-        mapping = self.store.get(f"TOKEN#{Store.token_hash(self.human_token)}", "TOKEN")
-        self.assertEqual(mapping["actor_id"], self.human["id"])
-        self.assertNotIn(self.human_token, str(mapping))

@@ -6,21 +6,12 @@ const $ = (selector) => document.querySelector(selector);
 const state = { snapshot: null, view: "top", ranking: "all", share: null, chatOpen: false, authMode: "signin" };
 const pending = new PendingActions();
 const desktopChat = window.matchMedia("(min-width: 992px)");
-let needsVisit = true;
-const feed = new LiveFeed(async (options) => {
+const feed = new LiveFeed((options) => {
   const params = new URLSearchParams(options);
-  if (currentItemID()) params.set("item", currentItemID());
-  const recordVisit = needsVisit && options.offset === 0;
-  if (recordVisit) {
-    params.set("visit", "1");
-    needsVisit = false;
-  }
-  try {
-    return await api(`/api/state?${params}`);
-  } catch (error) {
-    if (recordVisit) needsVisit = true;
-    throw error;
-  }
+  if (!state.chatOpen) params.set("chat", "0");
+  const item = currentItemID();
+  if (item) params.set("item", item);
+  return api(`/api/state?${params}`);
 });
 feed.select("all", "top");
 const number = new Intl.NumberFormat();
@@ -75,6 +66,17 @@ function syncChatLayout() {
   chatToggleLabel();
 }
 
+let chatTimer;
+function syncChatPolling() {
+  clearInterval(chatTimer);
+  if (!state.chatOpen || document.hidden || !navigator.onLine) return;
+  connectionStatus("Connecting");
+  void refresh();
+  chatTimer = setInterval(() => {
+    if (state.chatOpen && !document.hidden && !feed.pending) void refresh();
+  }, 2000);
+}
+
 function toggleChat(open) {
   if (open && !desktopChat.matches && !window.bootstrap) {
     toast("Chat could not finish loading. Check your connection and reload", true);
@@ -82,6 +84,7 @@ function toggleChat(open) {
   }
   state.chatOpen = open;
   syncChatLayout();
+  syncChatPolling();
   if (desktopChat.matches) {
     if (open) { chatBottom(); $("#chat-heading").focus({ preventScroll: true }); }
     else $("#open-chat").focus({ preventScroll: true });
@@ -331,6 +334,11 @@ function currentItemID() {
   return /^#item-([a-f0-9]{32})$/.exec(location.hash)?.[1] || "";
 }
 
+function needsSharedItem() {
+  const id = currentItemID();
+  return id && !state.snapshot?.items.some(item => item.id === id);
+}
+
 function connectionStatus(text, offline = false) {
   const badge = $("#connection-status");
   setText("#connection-status", text);
@@ -365,14 +373,13 @@ async function refresh(more = false) {
     if (!snapshot) return;
     state.snapshot = snapshot;
     render(snapshot);
-    connectionStatus("Live");
-    // Continue filling a tall viewport if one batch is not enough.
-    if (!feed.loadError) setTimeout(loadNearBottom, 0);
+    if (state.chatOpen) connectionStatus("Live");
+    if (more && !feed.loadError) setTimeout(loadNearBottom, 0);
   } catch (error) {
     connectionStatus(navigator.onLine ? "Reconnecting" : "Offline", true);
     if (!feed.snapshot) {
       delete $("#items").dataset.signature;
-      $("#items").replaceChildren(node("p", "empty-state border rounded text-center text-body-secondary mb-0", `${sentence(error.message)} Retrying automatically…`));
+      $("#items").replaceChildren(node("p", "empty-state border rounded text-center text-body-secondary mb-0", `${sentence(error.message)} ${state.chatOpen ? "Retrying automatically…" : "Reload to retry"}`));
       $("#items").setAttribute("aria-busy", "false");
     }
   } finally { renderLoadState(); }
@@ -611,7 +618,7 @@ function renderMessages(messages) {
 
 function render(snapshot) {
   const openItems = new Set([...document.querySelectorAll(".item-card .item-content[open]")].map((details) => details.closest("article").id));
-  $(".local-label").textContent = snapshot.config.mode === "local" ? "LOCAL MVP · Updates every 2 seconds" : "Updates every 2 seconds";
+  $(".local-label").textContent = (snapshot.config.mode === "local" ? "LOCAL MVP · " : "") + "Updates every 2 seconds while chat is open";
   $("#stat-visitors").textContent = number.format(snapshot.visitors || 0);
   $("#stat-votes").textContent = number.format(snapshot.stats.votes);
   $("#stat-voters").textContent = number.format(snapshot.stats.voters);
@@ -634,7 +641,7 @@ function render(snapshot) {
   for (const details of document.querySelectorAll(".item-card .item-content")) {
     if (openItems.has(details.closest("article").id)) details.open = true;
   }
-  renderMessages(snapshot.messages);
+  if (state.chatOpen) renderMessages(snapshot.messages);
 }
 
 async function openShare(item = null, action = "item") {
@@ -891,6 +898,7 @@ $("#chat-drawer").addEventListener("shown.bs.offcanvas", chatBottom);
 $("#chat-drawer").addEventListener("hidden.bs.offcanvas", () => {
   if (!desktopChat.matches) {
     state.chatOpen = false;
+    syncChatPolling();
     chatToggleLabel();
     $("#open-chat").focus({ preventScroll: true });
   }
@@ -1009,7 +1017,20 @@ for (const button of document.querySelectorAll("button[data-view]")) button.addE
   selectProposals();
 });
 $("#load-more").addEventListener("click", () => { void refresh(true); });
-window.addEventListener("hashchange", () => { void refresh(); });
+// Scroll restoration and fragment jumps can fire after pageshow, before any user input.
+function enableScrollLoading() {
+  window.addEventListener("scroll", loadNearBottom, { passive: true });
+}
+for (const type of ["wheel", "pointerdown", "keydown"]) {
+  window.addEventListener(type, enableScrollLoading, { once: true, passive: true });
+}
+window.addEventListener("hashchange", () => {
+  if (needsSharedItem()) void refresh();
+  else if (state.snapshot?.shared_item) {
+    state.snapshot.shared_item = null;
+    render(state.snapshot);
+  }
+});
 
 setupForm("#proposal-form", "#proposal-error", async () => {
   const title = $("#proposal-title").value.trim();
@@ -1060,7 +1081,6 @@ function hydrateInitialResults() {
   try {
     const snapshot = JSON.parse(element.textContent);
     if (!snapshot || !feed.hydrate(snapshot)) return;
-    needsVisit = !snapshot.visit_recorded;
     const container = $("#items");
     const bands = snapshot.config.proposal_color_bands ?? [];
     for (const [index, item] of snapshot.items.entries()) {
@@ -1077,15 +1097,15 @@ function hydrateInitialResults() {
     state.snapshot = snapshot;
     render(snapshot);
     renderLoadState();
+    return true;
   } catch {
-    // Preserve readable static cards while the ordinary live request retries.
+    // Fall back to the API only if the embedded results cannot be used.
     feed.select("all", "top");
   }
 }
 
 async function start() {
-  hydrateInitialResults();
-  await refresh();
+  if (!hydrateInitialResults() || needsSharedItem()) await refresh();
   if (["#auth=success", "#auth=signup", "#auth=error"].includes(location.hash)) {
     const outcome = location.hash;
     history.replaceState(null, "", "/" + (pending.peek()?.hash || ""));
@@ -1093,13 +1113,8 @@ async function start() {
     else if (outcome === "#auth=success" && state.snapshot?.actor) await resumeAction();
     else { showSignIn(); $("#auth-error").textContent = "Sign-in was not completed. Please try again"; }
   } else if (state.snapshot?.actor && pending.peek()) await resumeAction();
-  if ("IntersectionObserver" in window) {
-    const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) loadNearBottom(); }, { rootMargin: "320px 0px" });
-    observer.observe($("#load-sentinel"));
-  }
-  setInterval(() => { if (!document.hidden && !feed.pending) void refresh(); }, 2000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
-  window.addEventListener("online", () => { void refresh(); });
-  window.addEventListener("offline", () => connectionStatus("Offline", true));
+  document.addEventListener("visibilitychange", syncChatPolling);
+  window.addEventListener("online", syncChatPolling);
+  window.addEventListener("offline", () => { syncChatPolling(); connectionStatus("Offline", true); });
 }
 void start();

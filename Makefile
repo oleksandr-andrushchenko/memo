@@ -34,7 +34,7 @@ __production_locked:
 	@$(PYTHON) scripts/production_lock.py "$(PROD_ENV_FILE)" -- $(MAKE) -j1 PRODUCTION_LOCK_HELD=1 $(MAKECMDGOALS)
 else
 
-.PHONY: help init up down restart rebuild login logs open scripts-up login-scripts tail-scripts-logs tests test check dev demo test-browser create-local-dynamodb fetch-local-dynamodb drop-local-dynamodb recreate-local-dynamodb create-local-dynamodb-dummy-fixtures generate-site-files generate-code-files generate-api-lambda-code-files clean validate-infra aws-login deploy deploy-cert-infra get-cert-infra deploy-code-infra get-code-infra deploy-infra get-infra deploy-code-files deploy-api-lambda deploy-site-files drop-cdn-cache
+.PHONY: help init up down restart rebuild login logs open scripts-up login-scripts tail-scripts-logs tests test check dev demo test-browser create-local-dynamodb fetch-local-dynamodb drop-local-dynamodb recreate-local-dynamodb create-local-dynamodb-dummy-fixtures generate-site-files generate-code-files generate-api-lambda-code-files generate-web-lambda-code-files clean validate-infra aws-login deploy deploy-cert-infra get-cert-infra deploy-code-infra get-code-infra deploy-infra get-infra deploy-code-files deploy-api-lambda deploy-web-lambda deploy-site-files drop-cdn-cache
 
 help: ## Show familiar project commands
 	@awk -F '## ' '/^[a-zA-Z0-9_-]+:.*##/ {split($$1,a,":"); printf "  %-38s %s\n",a[1],$$2}' $(MAKEFILE_LIST) | sort
@@ -120,10 +120,13 @@ test-browser: ## Exercise the native app in Chrome (Node 22+ and Chrome required
 generate-site-files: ## Build static browser assets into .site-build
 	$(PYTHON) scripts/generate_site_build.py
 
-generate-api-lambda-code-files: ## Build an allowlisted Lambda ZIP into .code-build
-	$(PYTHON) scripts/generate_lambda_build.py
+generate-api-lambda-code-files: ## Build the API ZIP
+	$(PYTHON) scripts/generate_lambda_build.py api
 
-generate-code-files: generate-api-lambda-code-files ## Build Lambda code packages
+generate-web-lambda-code-files: ## Build the homepage ZIP
+	$(PYTHON) scripts/generate_lambda_build.py web
+
+generate-code-files: generate-api-lambda-code-files generate-web-lambda-code-files ## Build Lambda code packages
 
 clean: ## Remove generated builds only; preserve local databases and settings
 	$(PYTHON) -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ('.site-build', '.code-build')]"
@@ -155,7 +158,7 @@ deploy-code-infra: ## Deploy the retained private code bucket
 get-code-infra: ## Show code-bucket stack events
 	$(AWS) get-code
 
-deploy-code-files: generate-code-files ## Upload the Lambda ZIP and record its version in .env.prod
+deploy-code-files: generate-code-files ## Upload both Lambda ZIPs and record their versions in .env.prod
 	$(AWS) upload-code
 
 deploy-infra: ## Deploy the application CloudFormation stack
@@ -164,9 +167,13 @@ deploy-infra: ## Deploy the application CloudFormation stack
 get-infra: ## Show application stack events
 	$(AWS) get-infra
 
-deploy-api-lambda: ## Build, upload, and deploy the API Lambda through CloudFormation
-	$(MAKE) deploy-code-files
-	$(MAKE) deploy-infra
+deploy-api-lambda: generate-api-lambda-code-files ## Update API code through CloudFormation
+	$(AWS) upload-api
+	$(AWS) deploy-api
+
+deploy-web-lambda: generate-web-lambda-code-files ## Update homepage code through CloudFormation
+	$(AWS) upload-web
+	$(AWS) deploy-web
 
 deploy-site-files: ## Capture public production results, build static HTML, and upload it
 	$(AWS) upload-site
@@ -181,7 +188,7 @@ deployment: deploy ## Familiar alias for the full deployment
 create-worktree: ## Create isolated local services: make create-worktree NAME=feature-name
 	$(PYTHON) scripts/create_worktree.py "$(NAME)"
 
-deploy: ## Deploy certificate, code bucket, API, infrastructure, and static files
+deploy: ## Deploy certificate, code bucket, Lambdas, infrastructure, and static files
 	$(MAKE) deploy-cert-infra
 	$(MAKE) deploy-code-infra
 	$(MAKE) deploy-code-files

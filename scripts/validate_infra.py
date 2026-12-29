@@ -13,7 +13,7 @@ def validate():
         print(f"Parsed {filename}")
     template = templates["cf.yml"]
     required = {"Project", "DeploymentName", "Owner", "Stage", "Env", "DomainName", "HostedZoneId", "CertificateArn",
-                "CodeBucketName", "ApiFuncS3Key", "ParameterPrefix", "GoogleCredentialsSecretArn",
+                "CodeBucketName", "ApiFuncS3Key", "WebFuncS3Key", "ParameterPrefix", "GoogleCredentialsSecretArn",
                 "SESSourceArn", "SESFromEmail"}
     for filename in ("cf.yml", "cf-cert.yml"):
         if not {"RedirectDomainName", "RedirectHostedZoneId"}.issubset(templates[filename]["Parameters"]):
@@ -21,15 +21,23 @@ def validate():
     if not required.issubset(template["Parameters"]):
         raise ValueError("Application template does not accept the deployment parameters")
     for filename, outputs in (
-        ("cf.yml", {"SiteURL", "SiteBucketName", "DistributionId", "DynamoDBTableName", "CognitoUserPoolId", "CognitoClientId"}),
+        ("cf.yml", {"ApiFunctionName", "WebFunctionName", "SiteURL", "SiteBucketName", "DistributionId", "DynamoDBTableName", "CognitoUserPoolId", "CognitoClientId"}),
         ("cf-cert.yml", {"CertificateArn"}),
         ("cf-code.yml", {"CodeBucketName"}),
     ):
         if not outputs.issubset(templates[filename].get("Outputs", {})):
             raise ValueError(f"Missing deployment outputs in {filename}")
-    variables = template["Resources"]["ApiFunction"]["Properties"]["Environment"]["Variables"]
-    if variables.get("PROD_CONFIG_PREFIX") != "ParameterPrefix" or variables.get("AUTH_PROVIDER") != "cognito":
-        raise ValueError("Lambda configuration must use the stack parameter prefix and Cognito")
+    resources = template["Resources"]
+    for target, route in (("Web", "ANY /api/home"), ("Api", "ANY /api/{proxy+}")):
+        function = resources[target + "Function"]["Properties"]
+        variables = function["Environment"]["Variables"]
+        if variables.get("PROD_CONFIG_PREFIX") != "ParameterPrefix" or variables.get("AUTH_PROVIDER") != "cognito":
+            raise ValueError("Lambda configuration must use the stack parameter prefix and Cognito")
+        routing = resources[target + "Route"]["Properties"]
+        if (function["Code"]["S3Key"] != target + "FuncS3Key" or routing["RouteKey"] != route
+                or routing["Target"] != "integrations/${" + target + "Integration}"
+                or resources[target + "Integration"]["Properties"]["IntegrationUri"] != target + "Function.Arn"):
+            raise ValueError(f"Invalid {target} Lambda routing or package")
     schema = get_dynamodb_schema()
     if schema["KeySchema"] != [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}]:
         raise ValueError("DynamoDB adapter requires pk/sk keys")

@@ -16,7 +16,7 @@ The deployment passes the alias as `DeploymentName` for resources that support c
 
 Deployment, standalone build, preflight and stack-inspection Make targets acquire `.production-deploy.lock`
 beside the resolved `.env.prod`. Worktrees link to the main file, so one lock
-covers a complete recursive deployment. Generated API ZIP versions are written
+covers a complete recursive deployment. The upload records web and API ZIP versions
 atomically to the resolved file without replacing worktree symlinks. Cleanup
 removes build artifacts only; it preserves configuration, locks, emails and data
 
@@ -83,12 +83,12 @@ SES fields together. Review and preserve legacy values privately before removing
 unused migration inputs. The migration rejects unclassified names. Optional placeholders are
 ignored. Configure both Telegram credentials together. The resulting bootstrap
 keeps AWS identity, region, stack, `PROD_CONFIG_PREFIX`, `PROD_SECRET_STORE=ssm`
-and the generated Lambda package version. Migration does not deploy anything
+and the generated Lambda package versions. Migration does not deploy anything
 
 Migration needs scoped `ssm:GetParameters`, `ssm:GetParameter` and
 `ssm:PutParameter` plus appropriate key access. Deployment and maintenance
 read parameters under the shared lock. Only maintenance needs the application
-stack outputs. The Lambda role has read access to the four runtime parameters
+stack outputs. The web and API roles have read access to the four runtime parameters
 for Telegram and IP blocking. They load on cold start and refresh on the first
 request after 60 seconds. The browser receives none of these values. See the
 [private Telegram connection guide](telegram-alerts.md) for setup and controls
@@ -112,16 +112,37 @@ site. It uploads assets before the HTML. An unavailable snapshot stops upload.
 Check HTTPS, the health endpoint, anonymous results, configured copy, sign-in,
 voting, withdrawal and chat. Keep the previous revision and its settings available
 until checks pass. For subsequent releases `make deployment` runs the full sequence
-under one lock. Use `make deploy-api-lambda` for API changes and
-`make deploy-site-files` for frontend changes. Packaged site settings require
-both in that order. For a site already serving CDN-hosted dependencies, publish the self-hosted
+under one lock
+
+For the first release with separate web and API functions, run
+`make deploy-code-files` before `make deploy-infra`. The upload records
+`WEB_LAMBDA_CODE_TIMESTAMP` and `API_LAMBDA_CODE_TIMESTAMP` together after
+both ZIPs reach S3. Expect the web function to be added, the Cognito
+pre-signup trigger to be detached and the signup function, permission, log
+group, policy and role to be removed. Check that the user pool and table
+are preserved. Publish the static files after the stack update
+
+Check `/` and `/index.html` in separate signed-in and anonymous browsers.
+Verify that each gets its own uncached HTML, that the account and selected
+votes match the session, and that reloads reuse the visitor cookie. The
+browser’s Network panel should show no `/api/` requests on an ordinary load.
+Check that HEAD has no body or visitor cookie, `/api/health` returns JSON and
+the web and API log groups show the expected requests
+
+After that release, use `make deploy-web-lambda` for the homepage template and
+`make deploy-api-lambda` for API code. Both update the application stack,
+omitting the other ZIP key so [CloudFormation keeps its deployed value](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html).
+Review unrelated template and configuration changes before either command.
+For shared code, update both packages together. For site configuration, update
+both packages and then run `make deploy-site-files` to refresh static assets.
+For a site already serving CDN-hosted dependencies, publish the self-hosted
 frontend before tightening the CloudFront policy and let old HTML expire.
 Invalidate only explicitly authorized changed paths
 
 Before a release, record the running stack version, source revision and matching
 private site settings. If CloudFormation fails, inspect `make get-infra` and
 wait for rollback to finish. A successful code upload alone advances the local
-package marker, so it cannot establish which version is serving traffic.
+package markers, so it cannot establish which version is serving traffic.
 For an authorized rollback, use the last known good source and matching site
 settings in a clean worktree. Check template and data compatibility, rebuild
 with the normal targets, deploy the affected services and verify again. Never

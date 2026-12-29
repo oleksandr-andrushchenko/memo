@@ -21,7 +21,7 @@ def build(output=None, *, store=None, snapshot=None, settings=None):
     settings = settings or load_config()
     if snapshot is None:
         store = store if store is not None else create_store(settings)
-        snapshot = store.snapshot(ranking="all", view="top", limit=10)
+        snapshot = store.snapshot(ranking="all", view="top", limit=10, include_chat=False)
         snapshot["auth"] = Auth(store, settings).public_options()
     site = settings["site"]
     if "app_stage" in settings:

@@ -15,7 +15,7 @@
 ## Layout
 
 - `shared/memo/` contains storage, authentication, presentation, and the common HTTP handler
-- `api-lambda/` adapts that handler to API Gateway. `web-lambda/index.html` is the frontend template; `static/` holds browser code and styles
+- `web-lambda/` serves the homepage and owns its template. `api-lambda/` handles other API requests. Both use `shared/memo/lambda_adapter.py` for API Gateway. `static/` holds browser code and styles
 - `scripts/` contains builds, local databases, worktree setup, and production tooling. `tests/` contains native, browser, and isolated-service tests; supporting notes live in `docs/`
 - Treat `.agents/`, `.codex/`, `.aws/`, and `.git/` as environment metadata
 

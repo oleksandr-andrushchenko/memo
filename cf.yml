@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Memo static frontend and Lambda API with DynamoDB
+Description: Memo homepage and API Lambdas with DynamoDB
 Parameters:
   Project: {Type: String}
   # Mutable display names follow the deployment alias. Keep physical IDs tied to the original stack.
@@ -14,6 +14,7 @@ Parameters:
   CertificateArn: {Type: String}
   CodeBucketName: {Type: String}
   ApiFuncS3Key: {Type: String}
+  WebFuncS3Key: {Type: String}
   ParameterPrefix: {Type: String, Default: '', AllowedPattern: '^$|^/([A-Za-z0-9_.-]+/)+$'}
   GoogleCredentialsSecretArn: {Type: String, Default: ''}
   SESSourceArn: {Type: String, Default: ''}
@@ -40,8 +41,6 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       UserPoolName: !Sub '${DeploymentName}-users'
-      LambdaConfig:
-        Fn::If: [HasGoogle, {PreSignUp: !GetAtt SignUpFunction.Arn}, !Ref AWS::NoValue]
       UsernameAttributes: [email]
       UsernameConfiguration: {CaseSensitive: false}
       AutoVerifiedAttributes: [email]
@@ -64,63 +63,6 @@ Resources:
           - HasSES
           - {EmailSendingAccount: DEVELOPER, SourceArn: !Ref SESSourceArn, From: !Ref SESFromEmail}
           - {EmailSendingAccount: COGNITO_DEFAULT}
-  SignUpRole:
-    Type: AWS::IAM::Role
-    Condition: HasGoogle
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal: {Service: lambda.amazonaws.com}
-            Action: sts:AssumeRole
-  # Attach the pool-specific grant separately to avoid a pool/function/role cycle.
-  SignUpPolicy:
-    Type: AWS::IAM::Policy
-    Condition: HasGoogle
-    Properties:
-      Roles: [!Ref SignUpRole]
-      PolicyName: link-google
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Action: [cognito-idp:ListUsers, cognito-idp:AdminGetUser, cognito-idp:AdminLinkProviderForUser]
-            Resource: !GetAtt UserPool.Arn
-          - Effect: Allow
-            Action: [logs:CreateLogStream, logs:PutLogEvents]
-            Resource: !GetAtt SignUpLogGroup.Arn
-  SignUpLogGroup:
-    Type: AWS::Logs::LogGroup
-    Condition: HasGoogle
-    Properties:
-      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-signup'
-      RetentionInDays: 14
-  SignUpFunction:
-    Type: AWS::Lambda::Function
-    Condition: HasGoogle
-    Properties:
-      FunctionName: !Sub '${AWS::StackName}-signup'
-      Runtime: python3.12
-      Handler: memo.signup.handler
-      Role: !GetAtt SignUpRole.Arn
-      Timeout: 5
-      MemorySize: 256
-      Code:
-        S3Bucket: !Ref CodeBucketName
-        S3Key: !Ref ApiFuncS3Key
-      Environment:
-        Variables:
-          PYTHONPATH: /var/task/shared
-  SignUpPermission:
-    Type: AWS::Lambda::Permission
-    Condition: HasGoogle
-    Properties:
-      Action: lambda:InvokeFunction
-      FunctionName: !Ref SignUpFunction
-      Principal: cognito-idp.amazonaws.com
-      SourceArn: !GetAtt UserPool.Arn
-      SourceAccount: !Ref AWS::AccountId
   GoogleProvider:
     Type: AWS::Cognito::UserPoolIdentityProvider
     Condition: HasGoogle
@@ -272,6 +214,7 @@ Resources:
                 Resource: !GetAtt ApiLogGroup.Arn
   ApiFunction:
     Type: AWS::Lambda::Function
+    DependsOn: WebRoute
     Properties:
       FunctionName: !Sub '${AWS::StackName}-api'
       Runtime: python3.12
@@ -306,6 +249,112 @@ Resources:
         - {Key: Project, Value: !Ref Project}
         - {Key: Owner, Value: !Ref Owner}
         - {Key: Stage, Value: !Ref Stage}
+  WebLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-web'
+      RetentionInDays: 14
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: homepage
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
+                Resource: !GetAtt DynamoDBTable.Arn
+              # A first visit inserts the hashed visitor ID and updates the site totals.
+              - Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt DynamoDBTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: ['DIRECTORY#visitors', 'STATS']
+                  'Null':
+                    dynamodb:LeadingKeys: 'false'
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt SecurityTable.Arn
+              - Fn::If:
+                  - HasParameters
+                  - Effect: Allow
+                    Action: ssm:GetParameters
+                    Resource:
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}TELEGRAM_BOT_TOKEN'
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}TELEGRAM_CHAT_ID'
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}TELEGRAM_LOG_LEVEL'
+                      - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}IP_BLACKLIST'
+                  - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WebLogGroup.Arn
+  WebFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-web'
+      Runtime: python3.12
+      Handler: handler.handler
+      Role: !GetAtt WebRole.Arn
+      Timeout: 15
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref CodeBucketName
+        S3Key: !Ref WebFuncS3Key
+      Environment:
+        Variables:
+          PROD_CONFIG_PREFIX: !Ref ParameterPrefix
+          PYTHONPATH: /var/task/shared
+          STORAGE_BACKEND: dynamodb
+          DYNAMODB_TABLE: !Ref DynamoDBTable
+          AUDIT_TABLE: !Ref AuditTable
+          SECURITY_TABLE: !Ref SecurityTable
+          EDGE_SECRET: !Sub '{{resolve:secretsmanager:${OriginSecret}:SecretString}}'
+          APP_STAGE: !Ref Stage
+          APP_ENV: !Ref Env
+          ALLOWED_ORIGIN: !Sub 'https://${DomainName}'
+          PUBLIC_URL: !Sub 'https://${DomainName}/'
+          AUTH_PROVIDER: cognito
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_CLIENT_ID: !Ref UserPoolClient
+          COGNITO_DOMAIN: !Sub 'https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'
+          AUTH_CALLBACK_URL: !Sub 'https://${DomainName}/api/auth/google/callback'
+          GOOGLE_SIGN_IN_ENABLED:
+            Fn::If: [HasGoogle, 'true', 'false']
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: Stage, Value: !Ref Stage}
+  WebIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !GetAtt WebFunction.Arn
+      PayloadFormatVersion: '2.0'
+  WebPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WebFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/api/home'
+  # This exact route takes precedence over the API proxy for both homepage URLs.
+  WebRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: WebPermission
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'ANY /api/home'
+      Target: !Sub 'integrations/${WebIntegration}'
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
@@ -586,6 +635,7 @@ Outputs:
   SiteBucketName: {Value: !Ref SiteBucket}
   DistributionId: {Value: !Ref Distribution}
   ApiFunctionName: {Value: !Ref ApiFunction}
+  WebFunctionName: {Value: !Ref WebFunction}
   SecurityTableName: {Value: !Ref SecurityTable}
   AuditTableName: {Value: !Ref AuditTable}
   DynamoDBTableName: {Value: !Ref DynamoDBTable}

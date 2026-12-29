@@ -244,7 +244,7 @@ class PresentationTests(unittest.TestCase):
         site_file.write_text(json.dumps({"support_url": "https://example.com/support?a=1&b=2", "allow_multiple_votes": False}))
         site = load_config({"SUPPORT_URL": ""}, site_file=site_file)["site"]
         actor = {"id": "test", "name": "Alex & team", "kind": "agent"}
-        rendered = render_html(self.template, site, actor=actor, visit_recorded=True)
+        rendered = render_html(self.template, site, actor=actor)
         self.assertIn('id="support-form" class="d-grid" action="https://example.com/support?a=1&amp;b=2"', rendered)
         self.assertIn('id="account-label">Alex &amp; team</span>', rendered)
         self.assertNotRegex(rendered, r'id="sign-out"[^>]*\bhidden\b')
@@ -252,7 +252,7 @@ class PresentationTests(unittest.TestCase):
         self.assertRegex(rendered, r'<p\b[^>]*\bid="voting-rule"[^>]*>Each account can have one active vote\.')
         self.assertNotIn('id="ranking-description"', rendered)
         static = render_html(self.template, site)
-        self.assertIn('id="account-label">Account</span>', static)
+        self.assertIn('id="account-label">Sign in</span>', static)
         self.assertRegex(static, r'id="sign-out"[^>]*\bhidden\b')
 
     def test_question_sets_heading_and_search_title_in_static_build(self):
@@ -315,6 +315,8 @@ class PresentationTests(unittest.TestCase):
         self.assertNotIn("Loading principles…", page)
         initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
         self.assertEqual((initial["view"], initial["limit"], initial["total_items"], initial["has_more"]), ("top", 10, 25, True))
+        self.assertTrue(initial["next_cursor"])
+        self.assertEqual(initial["next_cursor"], snapshot["next_cursor"])
         self.assertEqual([item["id"] for item in initial["items"]], [item["id"] for item in snapshot["items"]])
         self.assertEqual(initial["messages"], [])
         self.assertEqual(initial["auth"], {"google_enabled": False, "local_email": True, "development_login": True})
@@ -345,7 +347,7 @@ class PresentationTests(unittest.TestCase):
 
     def test_embedded_results_are_escaped_and_never_contain_personal_session_data(self):
         store = Store(self.path / "escaped.sqlite3")
-        author, _ = store.create_actor("agent", "Author <name>")
+        author = store.account("test:author", "Author <name>", "agent")
         item = store.create_item(author["id"], 'Literal </script><img src=x onerror=alert(1)>', '<script>alert("details")</script>')
         store.vote(author["id"], item, True)
         snapshot = store.snapshot(actor_id=author["id"], ranking="all", limit=10)
@@ -366,7 +368,7 @@ class PresentationTests(unittest.TestCase):
 
     def test_production_snapshot_build_does_not_open_a_local_store(self):
         store = Store(self.path / "production.sqlite3")
-        author, _ = store.create_actor("human", "Public author")
+        author = store.account("test:public", "Public author")
         store.create_item(author["id"], "A production proposal.")
         snapshot = store.snapshot(ranking="all", view="top", limit=10)
         with patch("generate_site_build.create_store", side_effect=AssertionError("No local data in production")):

@@ -14,14 +14,10 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
 
-from .store import Problem, account_id, clean_text
+from .store import Problem, account_id, clean_text, digest
 
 SESSION_SECONDS = 7 * 24 * 3600
 GOOGLE_SECONDS = 600
-
-
-def digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def email_address(value):
@@ -63,8 +59,6 @@ class Auth:
                 raise Problem("Too many attempts. Please try again later", 429) from None
             if code == "UserNotConfirmedException":
                 raise Problem("Confirm your email before signing in", 403) from None
-            if operation == "sign_up" and code == "UserLambdaValidationException":
-                raise Problem("Unable to register. Try your original sign-in method", 409) from None
             if code == "UsernameExistsException":
                 raise Problem("An account already exists. Sign in or reset your password", 409) from None
             raise Problem("The credentials or confirmation code were not accepted", 400) from None

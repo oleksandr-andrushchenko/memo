@@ -1,3 +1,11 @@
+# PromptCatalog ports on December 29, 2026
+
+| PromptCatalog work | Memo adaptation |
+| --- | --- |
+| `c38b0c9`, `67a9a78` | Separate homepage and API Lambda packages and incremental reviews of PromptCatalog and Examme |
+| `48521d2` | Skip message and chat author reads for HTML and closed chat. Poll only while chat is open, visible and online |
+| `e20a85a` | Test registration through the proxy using temporary mail shared by the API and test containers |
+
 # PromptCatalog review through December 21, 2026
 
 Reviewed 107 commits from `ffb7a71..5baecf8` in the local sibling checkout,
@@ -22,8 +30,8 @@ The normal variable weights and Unicode ranges come from
 Keep license notices and the public asset list in `shared/memo/assets.py`
 in sync when replacing files
 
-Memo retains a static frontend, one Lambda, deterministic package versions,
-and local test overrides. Catalog relations, additional Lambdas, ad tracking,
+At this review Memo retained a static frontend, one Lambda, deterministic
+package versions and local test overrides. Catalog relations, additional Lambdas, ad tracking,
 media pipelines and Starlette-specific changes remain outside Memo's scope.
 See [release and recovery](production-configuration.md) and the
 [statistics procedure](../README.md#event-logging-and-moderation)

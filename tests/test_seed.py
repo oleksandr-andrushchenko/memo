@@ -50,7 +50,7 @@ class SeedTests(unittest.TestCase):
                          {key: value for key, value in pages[0].items() if key != "updated_at"})
 
     def test_existing_proposals_are_left_unchanged(self):
-        author, _ = self.store.create_actor("human", "Existing participant")
+        author = self.store.account("test:existing", "Existing participant")
         self.store.create_item(author["id"], "Keep this existing proposal.")
         before = self.store.snapshot()
         with contextlib.redirect_stdout(io.StringIO()):

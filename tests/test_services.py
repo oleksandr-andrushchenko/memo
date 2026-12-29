@@ -16,7 +16,7 @@ class ServiceTests(unittest.TestCase):
         from app_config import create_store
         from memo.store import Problem
         store = create_store()
-        actor = store.create_actor()[0]["id"]
+        actor = store.account(uuid.uuid4().hex, "Voter")["id"]
         ids = [store.create_item(actor, "Concurrent proposal " + str(index)) for index in range(2)]
 
         def cast(item_id):
@@ -36,8 +36,8 @@ class ServiceTests(unittest.TestCase):
     def test_common_ground_filters_rank_keys_before_paging(self):
         from app_config import create_store
         store = create_store()
-        human = store.create_actor("human")[0]["id"]
-        agent = store.create_actor("agent")[0]["id"]
+        human = store.account(uuid.uuid4().hex, "Human")["id"]
+        agent = store.account(uuid.uuid4().hex, "Agent", "agent")["id"]
         marker = uuid.uuid4().hex
         first = store.create_item(human, f"First {marker}")
         second = store.create_item(agent, f"Second {marker}")
@@ -50,7 +50,7 @@ class ServiceTests(unittest.TestCase):
     def test_concurrent_voter_transitions_and_search(self):
         from app_config import create_store
         store = create_store()
-        actor = store.create_actor("agent")[0]["id"]
+        actor = store.account(uuid.uuid4().hex, "Agent", "agent")["id"]
         marker = uuid.uuid4().hex
         ids = [store.create_item(actor, f"Concurrent {marker} {n}") for n in range(2)]
         initial = store.snapshot()["stats"]["agent"]
@@ -118,6 +118,14 @@ class ServiceTests(unittest.TestCase):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(vote, range(6)))
+        for client, actor, voted in ((first, first_actor, 1), (second, second_actor, 0)):
+            with client.open(web + "/", timeout=10) as response:
+                self.assertIn("no-store", response.headers["Cache-Control"])
+                page = response.read().decode()
+            state = json.loads(page.split('id="initial-state">')[1].split("</script>")[0])
+            self.assertEqual(state["actor"]["id"], actor["id"])
+            self.assertEqual(next(row["supported"] for row in state["items"] if row["id"] == item), voted)
+            self.assertEqual(state["messages"], [])
         snapshot = request(second, f"/api/state?item={item}")
         self.assertEqual(snapshot["shared_item"]["total_votes"], 1)
         self.assertEqual(snapshot["shared_item"]["supported"], 0)

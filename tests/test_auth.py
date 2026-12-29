@@ -8,8 +8,8 @@ from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from auth_helpers import email_code
-from memo.auth import Auth, digest
-from memo.store import Problem, Store
+from memo.auth import Auth
+from memo.store import Problem, Store, digest
 
 
 class AuthTests(unittest.TestCase):
@@ -169,6 +169,18 @@ class AuthTests(unittest.TestCase):
             auth.reset_password({**self.credentials, "code": "123456", "password": "a different long password"})
             self.assertIsNone(auth.authenticate(first["access_token"]))
             self.assertEqual(auth.login(self.credentials)["user"]["id"], first["user"]["id"])
+
+    def test_cognito_login_uses_subject_even_for_identical_verified_gmail_addresses(self):
+        auth = Auth(self.store, {**self.settings, "auth_provider": "cognito", "app_stage": "dev",
+                                 "cognito_client_id": "client", "cognito_user_pool_id": "pool"})
+        def profile(subject):
+            return {"UserAttributes": [{"Name": "sub", "Value": subject},
+                                       {"Name": "email", "Value": "member@gmail.com"},
+                                       {"Name": "email_verified", "Value": "true"}]}
+        with patch.object(auth, "cognito", side_effect=[profile("native"), profile("google"), profile("native")]):
+            original = auth.cognito_identity("first")["user"]
+            self.assertNotEqual(auth.cognito_identity("second")["user"]["id"], original["id"])
+            self.assertEqual(auth.cognito_identity("linked")["user"], original)
 
     def test_provider_identity_requires_verified_email(self):
         auth = Auth(self.store, {**self.settings, "auth_provider": "cognito", "app_stage": "dev", "cognito_client_id": "client", "cognito_user_pool_id": "pool"})

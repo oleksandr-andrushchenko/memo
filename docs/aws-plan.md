@@ -7,11 +7,18 @@ an ignored `.env.prod` bootstrap for AWS Parameter Store, isolated `.env.test`/C
 CloudFormation templates, and `make up`, `make tests`, `make deploy-*` commands.
 No neighboring repository is modified. Existing AGENTS.md is preserved
 
-The frontend is static, so `web-lambda` is a local Nginx service rather than a
-production Lambda. CloudFront serves private S3 files through Origin Access
-Control and forwards `/api/*` to an HTTP API invoking Python Lambda. API requests
-are never cached. Both origins use one public domain and same-origin browser
-requests. Lambda sessions use HttpOnly, Secure, SameSite cookies
+CloudFront serves static files from private S3 through Origin Access Control.
+The homepage and API use one uncached HTTP API. CloudFront rewrites `/` and
+`/index.html` to `/api/home`. The [exact route](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-routes.html)
+selects the web Lambda ahead of the API proxy. The web handler accepts only
+GET and HEAD. For GET, it reads the browser session, records the visitor and
+renders the current page with that account’s votes and the pagination cursor.
+The [origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html#managed-origin-request-policy-all-viewer-except-host-header)
+forwards cookies. The distribution disables homepage caching and the handler
+returns `Cache-Control: no-store`. The API Lambda handles sign-in, participation
+and other API requests. Cognito handles Google sign-in
+directly without a signup Lambda. Local Compose keeps Nginx in front
+of the common Python server
 
 `shared/memo/dynamo_store.py` is used by Compose and Lambda. Conditional
 transactions update each vote, item counters, participant vote count and sorted
@@ -24,9 +31,12 @@ stored. `cf.yml` is the source for the local table schema
 `cf-code.yml` retains a private versioned code bucket. Packages use an explicit
 allowlist and a content-derived version; `cf-cert.yml` creates a DNS-validated
 certificate in us-east-1. Main infrastructure retains DynamoDB and the site
-bucket, enables database point-in-time recovery and TTL, and scopes the Lambda
-role to its table, log group and four named runtime parameters. CloudFront sets
-the viewer address on API requests for the IP block list. See
+bucket, enables database point-in-time recovery and TTL, and gives each Lambda its own role.
+The web role reads the application table and writes access denials to the
+security table. Its [DynamoDB write permissions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
+on the application table are limited to the `DIRECTORY#visitors` and `STATS`
+partition keys for visitor counting. Both HTTP functions read four named runtime parameters and
+use the trusted viewer address from CloudFront for IP blocking. See
 [production configuration](production-configuration.md) for bootstrap setup
 
 ## Verification boundaries
@@ -57,7 +67,7 @@ explicit in the handoff
   batched leaderboard updates. Fetch snapshots/history on reconnect and deduplicate
   messages. Coalesce updates rather than broadcasting every vote
 - Load-test measured traffic goals and review service quotas/warm capacity.
-  Current polling, single-item counters, and default API throttles are MVP choices
+  Open-chat polling, single-item counters, and default API throttles are MVP choices
 - Add crawler-visible proposal pages if per-proposal social cards are required;
   URL fragments alone do not provide separate crawler pages
 - Keep signatures/final acceptance by A and B separate from popularity

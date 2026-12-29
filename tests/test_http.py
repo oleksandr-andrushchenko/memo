@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from app_config import load_config
 
 from memo.server import Handler
-from memo.store import Store
+from memo.store import Store, digest
 from memo.auth import Auth
 from auth_helpers import email_code
 
@@ -92,9 +92,9 @@ class HTTPTests(unittest.TestCase):
 
     def test_browser_propose_vote_chat_and_session_reuse(self):
         headers, actor = self.session()
-        response, again = self.request("POST", "/api/session", {}, headers)
-        self.assertEqual(again["actor"]["id"], actor["id"])
-        self.assertNotIn("memo_session=", response.getheader("Set-Cookie"))
+        response, again = self.request("GET", "/api/auth/me", headers=headers)
+        self.assertEqual(again["user"]["id"], actor["id"])
+        self.assertIsNone(response.getheader("Set-Cookie"))
         response, item = self.request("POST", "/api/items", {"title": "A clear commitment from the browser."}, headers)
         self.assertEqual(response.status, 201)
         for _ in range(2):
@@ -110,7 +110,7 @@ class HTTPTests(unittest.TestCase):
         page = body.decode()
         initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
         self.assertEqual(initial["actor"], actor)
-        self.assertTrue(initial["visit_recorded"])
+        self.assertIn("memo_visitor=", response.getheader("Set-Cookie"))
         self.assertEqual(next(entry for entry in initial["items"] if entry["id"] == item["id"])["supported"], 1)
         self.assertRegex(page, r'<span class="vote-caption\b[^"\n]*">Voted</span>')
         self.assertNotIn(headers["Cookie"].split("=", 1)[1], page)
@@ -129,7 +129,9 @@ class HTTPTests(unittest.TestCase):
         self.request("PUT", f"/api/items/{result['id']}/vote", {"supported": True}, browser)
         _, snapshot = self.request("GET", f"/api/state?item={result['id']}", headers=headers)
         self.assertEqual(snapshot["shared_item"]["total_votes"], 1)
-        _, legacy = self.store.create_actor("agent", "Legacy fixture")
+        legacy = "legacy-profile-token-never-a-session"
+        with self.store.connection(write=True) as db:
+            db.execute("UPDATE actors SET token_hash=? WHERE id=?", (digest(legacy), user["id"]))
         response, _ = self.request("GET", "/api/state", headers={"Authorization": f"Bearer {legacy}"})
         self.assertEqual(response.status, 401)
 
@@ -140,16 +142,16 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(response.status, 401)
 
     def test_no_public_agent_enrollment_or_kind_switch(self):
-        response, data = self.request("POST", "/api/session", {"kind": "agent"})
-        self.assertIsNone(data["actor"])
         headers, _ = self.session()
+        response, _ = self.request("POST", "/api/session", {"kind": "agent"}, headers)
+        self.assertEqual(response.status, 404)
         response, _ = self.request("POST", "/api/agents", {}, headers)
         self.assertEqual(response.status, 404)
 
     def test_cross_origin_and_missing_custom_header_are_rejected(self):
-        response, _ = self.request("POST", "/api/session", {}, {"Origin": "https://untrusted.example"})
+        response, _ = self.request("POST", "/api/auth/login", {}, {"Origin": "https://untrusted.example"})
         self.assertEqual(response.status, 403)
-        response, _ = self.request("POST", "/api/session", {}, {"X-Memo-Request": ""})
+        response, _ = self.request("POST", "/api/auth/login", {}, {"X-Memo-Request": ""})
         self.assertEqual(response.status, 403)
         response, _ = self.request("GET", "/api/state", headers={"Host": "untrusted.example"})
         self.assertEqual(response.status, 403)
@@ -212,7 +214,7 @@ class HTTPTests(unittest.TestCase):
     def test_initial_html_contains_anonymous_default_results_before_any_api_request(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "static.sqlite3")
-            author, _ = store.create_actor("human", "Public author")
+            author = store.account("test:public", "Public author")
             item = store.create_item(author["id"], "Visible before JavaScript loads.")
             store.vote(author["id"], item, True)
             with patch.object(self.server, "store", store):
@@ -233,11 +235,11 @@ class HTTPTests(unittest.TestCase):
 
     def test_request_validation(self):
         for data in ([], "text", 123):
-            response, _ = self.request("POST", "/api/session", data)
+            response, _ = self.request("POST", "/api/auth/login", data)
             self.assertEqual(response.status, 400)
-        response, _ = self.request("POST", "/api/session", {}, {"Content-Type": "text/plain"})
+        response, _ = self.request("POST", "/api/auth/login", {}, {"Content-Type": "text/plain"})
         self.assertEqual(response.status, 415)
-        response, _ = self.request("POST", "/api/session", {"padding": "x" * 9000})
+        response, _ = self.request("POST", "/api/auth/login", {"padding": "x" * 9000})
         self.assertEqual(response.status, 413)
         response, _ = self.request("GET", "/api/state?offset=no")
         self.assertEqual(response.status, 400)
