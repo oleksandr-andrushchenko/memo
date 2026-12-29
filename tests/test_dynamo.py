@@ -49,6 +49,9 @@ class DynamoTests(test_store.StoreTests):
         self.assertEqual(store.query("AUDIT#" + item), [])
         self.assertEqual(store.query("SECURITY#" + history[0]["at"][:10]), [])
 
+    def test_concurrent_submissions_commit_once(self):
+        self.run_concurrent(super().test_concurrent_submissions_commit_once)
+
     def test_homepage_skips_chat_and_chat_only_authors(self):
         self.store.message(self.agent["id"], "Chat only")
         with patch.object(self.store, "query", wraps=self.store.query) as query, \

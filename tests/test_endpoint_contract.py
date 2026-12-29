@@ -379,6 +379,27 @@ class EndpointContract:
         self.expect("PUT", vote_path, {"supported": False}, headers=headers)
         self.assertEqual(self.expect("GET", "/api/state").body["stats"]["votes"], 0)
 
+    def test_submission_recovery_is_authenticated_scoped_and_does_not_repeat_events(self):
+        headers = self.bearer(self.login())
+        self.credentials["email"] = "other@example.test"
+        other = self.bearer(self.login())
+        for path, data, key in (("/api/items", {"title": "Only one principle"}, "a" * 32),
+                                ("/api/messages", {"text": "Only one message"}, "b" * 32)):
+            request = {**headers, "Idempotency-Key": key}
+            self.expect("GET", "/api/submission", headers=request, status=404)
+            with patch("memo.server.event") as event:
+                created = self.expect("POST", path, data, headers=request, status=201).body
+                self.assertEqual(self.expect("POST", path, data, headers=request, status=201).body, created)
+                event.assert_called_once()
+            self.assertEqual(self.expect("GET", "/api/submission", headers=request).body, created)
+            self.expect("GET", "/api/submission", headers={"Idempotency-Key": key}, status=401)
+            self.expect("GET", "/api/submission", headers={**other, "Idempotency-Key": key}, status=404)
+            self.expect("POST", path, {**data, "extra": 1}, headers=request, status=409)
+            self.expect("POST", path, data, headers={**headers, "Idempotency-Key": "bad"}, status=400)
+        state = self.expect("GET", "/api/state").body
+        self.assertEqual((len(state["messages"]), state["total_items"]), (1, 1))
+        self.assertEqual(self.expect("GET", "/api/state?chat=0").body["messages"], [])
+
     def test_action_validation_missing_item_and_chat_rate_limit(self):
         headers = self.bearer(self.login())
         for body in ({"title": "tiny"}, {"title": "x" * 161}, {"title": "Valid title", "details": "x" * 1001}):

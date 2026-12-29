@@ -262,18 +262,20 @@ class DynamoStore:
                 update += " REMOVE website_url"
         self.client.update_item(TableName=self.table, Key=self.encode({"pk": f"ACTOR#{actor_id}", "sk": "PROFILE"}), UpdateExpression=update, ExpressionAttributeNames={"#name": "name"}, ExpressionAttributeValues=self.encode(values), ConditionExpression="attribute_exists(pk)")
 
-    def rate_limit(self, actor_id, action, maximum, seconds=60):
-        # Fixed windows bound sustained activity; chat also has an exact cooldown.
+    def rate_action(self, actor_id, action, maximum, seconds=60):
         stamp = int(time.time())
+        return {
+            "TableName": self.table,
+            "Key": self.encode({"pk": f"ACTOR#{actor_id}", "sk": f"RATE#{action}#{stamp // seconds}"}),
+            "UpdateExpression": "SET expires_at=:expires ADD #count :one",
+            "ConditionExpression": "attribute_not_exists(#count) OR #count < :maximum",
+            "ExpressionAttributeNames": {"#count": "count"},
+            "ExpressionAttributeValues": self.encode({":expires": stamp + 3600, ":one": 1, ":maximum": maximum}),
+        }
+
+    def rate_limit(self, actor_id, action, maximum, seconds=60):
         try:
-            self.client.update_item(
-                TableName=self.table,
-                Key=self.encode({"pk": f"ACTOR#{actor_id}", "sk": f"RATE#{action}#{stamp // seconds}"}),
-                UpdateExpression="SET expires_at=:expires ADD #count :one",
-                ConditionExpression="attribute_not_exists(#count) OR #count < :maximum",
-                ExpressionAttributeNames={"#count": "count"},
-                ExpressionAttributeValues=self.encode({":expires": stamp + 3600, ":one": 1, ":maximum": maximum}),
-            )
+            self.client.update_item(**self.rate_action(actor_id, action, maximum, seconds))
         except ClientError as error:
             if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
                 raise Problem("Please slow down and try again shortly", 429) from None
@@ -373,10 +375,29 @@ class DynamoStore:
     def activity(self, period):
         return audit.report(((row["sk"], row) for row in self.query("ACTIVITY")), period)
 
-    def create_item(self, actor_id, title, details="", *, client=None):
+    def submit(self, actions, limits, submission, identifier):
+        # Commit the rate limits, data and receipt together, including on concurrent retries.
+        if submission:
+            stamp = int(time.time())
+            receipt = self.put_action({"pk": "AUTH#" + submission.key, "sk": "AUTH",
+                                       "data": submission.receipt(identifier), "expires_at": stamp + submission.lifetime})
+            receipt["Put"].update(ConditionExpression="attribute_not_exists(pk) OR expires_at <= :now",
+                                  ExpressionAttributeValues=self.encode({":now": stamp}))
+            actions.append(receipt)
+        try:
+            self.transact([*limits, *actions])
+        except ClientError as error:
+            if submission and (previous := self.auth_get(submission.key)):
+                return submission.replay(previous)
+            reasons = error.response.get("CancellationReasons", [])
+            if any(reason.get("Code") == "ConditionalCheckFailed" for reason in reasons[:len(limits)]):
+                raise Problem("Please slow down and try again shortly", 429) from None
+            raise
+        return identifier
+
+    def create_item(self, actor_id, title, details="", *, client=None, submission=None):
         title = clean_text(title, "Proposal", 160, minimum=5)
         details = clean_text(details, "Details", 1000, minimum=0)
-        self.rate_limit(actor_id, "proposal", 5)
         item_id = uuid.uuid4().hex
         record = {"pk": f"ITEM#{item_id}", "sk": "ITEM", "actor_id": actor_id, "title": title, "created_at": now(), "human_votes": 0, "agent_votes": 0, "total_votes": 0}
         if details:
@@ -388,8 +409,7 @@ class DynamoStore:
                                                   dict.fromkeys(audit.KINDS, 0), 0, client))
         if not self.query("DIRECTORY#items", limit=1):
             actions.append({"Put": {"TableName": self.table, "Item": self.encode({"pk": "RANK#meta", "sk": "ready"})}})
-        self.transact(actions)
-        return item_id
+        return self.submit(actions, [{"Update": self.rate_action(actor_id, "proposal", 5)}], submission, item_id)
 
     def vote(self, actor_id, item_id, supported, *, allow_multiple_votes=True, client=None):
         if type(supported) is not bool:
@@ -464,7 +484,7 @@ class DynamoStore:
         if bool(self.get(**vote_key)) != supported:
             raise Problem("The vote could not be saved. Please retry", 503)
 
-    def message(self, actor_id, text, reply_to=None):
+    def message(self, actor_id, text, reply_to=None, *, submission=None):
         text = clean_text(text, "Message", 500)
         preview = None
         if reply_to is not None:
@@ -472,22 +492,18 @@ class DynamoStore:
             if not parent:
                 raise Problem("Unknown reply target")
             preview = parent["text"][:100]
-        self.rate_limit(actor_id, "chat", 20)
         stamp = int(time.time() * 1000)
-        try:
-            self.client.update_item(
-                TableName=self.table, Key=self.encode({"pk": f"ACTOR#{actor_id}", "sk": "CHAT_COOLDOWN"}),
-                UpdateExpression="SET last_at=:now, expires_at=:expires",
-                ConditionExpression="attribute_not_exists(last_at) OR last_at <= :cutoff",
-                ExpressionAttributeValues=self.encode({":now": stamp, ":expires": stamp // 1000 + 3600, ":cutoff": stamp - 2000}),
-            )
-        except ClientError as error:
-            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                raise Problem("Please slow down and try again shortly", 429) from None
-            raise
+        cooldown = {
+            "TableName": self.table, "Key": self.encode({"pk": f"ACTOR#{actor_id}", "sk": "CHAT_COOLDOWN"}),
+            "UpdateExpression": "SET last_at=:now, expires_at=:expires",
+            "ConditionExpression": "attribute_not_exists(last_at) OR last_at <= :cutoff",
+            "ExpressionAttributeValues": self.encode({":now": stamp, ":expires": stamp // 1000 + 3600, ":cutoff": stamp - 2000}),
+        }
         message_id = f"{stamp:016d}#{uuid.uuid4().hex}"
-        self.client.put_item(TableName=self.table, Item=self.encode({"pk": "CHAT#main", "sk": message_id, "reply_to": reply_to, "reply_preview": preview, "actor_id": actor_id, "text": text, "created_at": now()}))
-        return message_id
+        message = self.put_action({"pk": "CHAT#main", "sk": message_id, "reply_to": reply_to, "reply_preview": preview,
+                                   "actor_id": actor_id, "text": text, "created_at": now()})
+        limits = [{"Update": self.rate_action(actor_id, "chat", 20)}, {"Update": cooldown}]
+        return self.submit([message], limits, submission, message_id)
 
     def search_ids(self, search, author_kind):
         # Exact totals require evaluating the directory. Transfer only matching

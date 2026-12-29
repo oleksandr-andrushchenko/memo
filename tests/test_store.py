@@ -7,7 +7,7 @@ from memo import audit
 from memo.auth import Auth
 from pathlib import Path
 
-from memo.store import Problem, Store, digest
+from memo.store import Problem, Store, Submission, digest
 
 
 class StoreTests(unittest.TestCase):
@@ -110,6 +110,30 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(last["has_more"])
         humans = self.store.snapshot(view="newest", author_kind="human")
         self.assertEqual([item["id"] for item in humans["items"]], [self.item])
+
+    def test_concurrent_submissions_commit_once(self):
+        actor = self.agent["id"]
+        def send(index):
+            post = Submission(actor, "a" * 32, "/api/items", {"title": "One proposal"})
+            item = self.store.create_item(actor, "One proposal", submission=post)
+            chat = Submission(actor, "b" * 32, "/api/messages", {"text": "Hello"})
+            message = self.store.message(actor, "Hello", submission=chat)
+            return item, message, post.replayed, chat.replayed
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(send, range(4)))
+        self.assertEqual(len({row[:2] for row in results}), 1)
+        for index in (2, 3):
+            self.assertEqual(sum(row[index] for row in results), 3)
+        self.assertEqual(len(self.store.history(results[0][0])), 1)
+        page = self.store.snapshot()
+        self.assertEqual(page["stats"]["agent"]["proposals"], 1)
+        self.assertEqual(len(page["messages"]), 1)
+        self.assertEqual(self.store.snapshot(include_chat=False)["messages"], [])
+        with self.assertRaises(Problem) as conflict:
+            self.store.create_item(actor, "Another proposal", submission=Submission(actor, "a" * 32, "/api/items", {}))
+        self.assertEqual(conflict.exception.status, 409)
+        for index in range(4):
+            self.store.create_item(actor, f"Proposal number {index}")
 
     def test_concurrent_duplicate_votes_count_once(self):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:

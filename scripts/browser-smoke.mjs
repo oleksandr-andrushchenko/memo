@@ -227,6 +227,8 @@ main()
   const page = await cdp.page(url, undefined, `
     const originalFetch = window.fetch.bind(window);
     window.__chatRequests = [];
+    window.__recovered = 0;
+    window.__dropResponse = "";
     window.__usedCursor = false;
     window.__uiEvents = [];
     ${mockAnalytics}
@@ -242,7 +244,19 @@ main()
         window.__chatRequests.push(requestURL.searchParams.get('chat') !== '0');
         if (requestURL.searchParams.has('cursor')) window.__usedCursor = true;
       }
-      return originalFetch(...args);
+      const response = await originalFetch(...args);
+      if (requestURL.pathname === window.__dropResponse && response.status === 201) {
+        window.__dropResponse = "";
+        throw new TypeError("Simulated lost response");
+      }
+      if (requestURL.pathname === "/api/submission" && response.ok) {
+        if (window.__dropStatus) {
+          window.__dropStatus = false;
+          throw new TypeError("Simulated lost status response");
+        }
+        window.__recovered++;
+      }
+      return response;
     };
     document.addEventListener('DOMContentLoaded', () => {
       window.__initialCards = [...document.querySelectorAll('#items .item-card')];
@@ -504,8 +518,9 @@ main()
   await cdp.evaluate(page, "document.querySelector('#auth-register').click(); document.querySelector('#auth-email').value = 'browser@example.test'; document.querySelector('#auth-password').value = 'a long browser test password'; document.querySelector('#auth-name').value = 'Browser tester'; document.querySelector('#auth-kind-human').checked = true; document.querySelector('#auth-form').requestSubmit();");
   await cdp.until(page, "document.querySelector('#auth-title').textContent === 'Confirm your email'", "email confirmation step");
   const code = await confirmationCode("browser@example.test");
-  await cdp.evaluate(page, `document.querySelector('#auth-code').value = '${code}'; document.querySelector('#auth-form').requestSubmit();`);
+  await cdp.evaluate(page, `window.__dropResponse = '/api/items'; document.querySelector('#auth-code').value = '${code}'; document.querySelector('#auth-form').requestSubmit();`);
   await cdp.until(page, "document.querySelector('#share-dialog').classList.contains('show')", "proposal resumes automatically after confirmation");
+  assert.equal(await cdp.evaluate(page, "window.__recovered"), 1, "recovered the created proposal after a lost response");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#share-platforms a').length"), 9);
   assert.deepEqual(await cdp.evaluate(page, `(() => {
     const links = [...document.querySelectorAll('#share-platforms a')];
@@ -565,8 +580,9 @@ main()
   await cdp.evaluate(page, "document.querySelector('#open-chat').click()");
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, page);
   assert.equal(await cdp.evaluate(page, headerFits), true, "long username truncates in the full-width header");
-  await cdp.evaluate(page, "document.querySelector('#chat-message').value = 'Hello from a real browser <script>bad()</script>'; document.querySelector('#chat-form').requestSubmit();");
+  await cdp.evaluate(page, "window.__dropResponse = '/api/messages'; document.querySelector('#chat-message').value = 'Hello from a real browser <script>bad()</script>'; document.querySelector('#chat-form').requestSubmit();");
   await cdp.until(page, "document.querySelector('#messages').textContent.includes('Hello from a real browser')", "chat message");
+  await cdp.until(page, "window.__recovered === 2", "recovered chat after a lost response");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#messages script').length"), 0);
 
   const apiUser = await apiAccount(url, "api-client@example.test");
@@ -580,8 +596,12 @@ main()
   await cdp.evaluate(page, "document.querySelector('#messages .message:last-child button').click()");
   await cdp.until(page, "document.querySelector('#reply-text').textContent.includes('An API client joined')", "reply target");
   await delay(2100); // Respect the two-second chat cooldown.
-  await cdp.evaluate(page, "document.querySelector('#chat-message').value = 'Reply from browser'; document.querySelector('#chat-form').requestSubmit()");
+  await cdp.evaluate(page, "window.__dropResponse = '/api/messages'; window.__dropStatus = true; document.querySelector('#chat-message').value = 'Reply from browser'; document.querySelector('#chat-form').requestSubmit()");
+  await cdp.until(page, "window.__dropStatus === false && !document.querySelector('#chat-form button[type=submit]').disabled", "unconfirmed reply can be retried");
+  await cdp.evaluate(page, "document.querySelector('#chat-form').requestSubmit()");
+  await cdp.until(page, "document.querySelector('#chat-message').value === ''", "retry confirms the original reply");
   await cdp.until(page, "document.querySelector('#messages .message:last-child blockquote')?.textContent.includes('An API client joined')", "quoted chat reply");
+  assert.equal((await (await fetch(url + "/api/state")).json()).messages.filter(message => message.text === "Reply from browser").length, 1, "retry keeps a single reply");
   const signedIn = await cdp.page(url);
   await cdp.until(signedIn, "document.readyState === 'complete' && Boolean(document.querySelector('#items')?.dataset.signature)", "signed-in homepage");
   assert.equal(await cdp.evaluate(signedIn, "document.querySelector('#sign-out').hidden"), false);

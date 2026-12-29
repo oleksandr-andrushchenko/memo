@@ -111,7 +111,15 @@ class ServiceTests(unittest.TestCase):
         first_login, second_login = account(first), account(second)
         first_actor, second_actor = first_login["user"], second_login["user"]
         self.assertNotEqual(first_actor["id"], second_actor["id"])
-        item = request(first, "/api/items", "POST", {"title": "Functional test " + uuid.uuid4().hex})["id"]
+        submission = {"Idempotency-Key": uuid.uuid4().hex, "Authorization": "Bearer " + first_login["access_token"]}
+        proposal = {"title": "Functional test " + uuid.uuid4().hex}
+        def submit(_):
+            return request(browser(), "/api/items", "POST", proposal, submission)["id"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            ids = list(pool.map(submit, range(4)))
+        self.assertEqual(len(set(ids)), 1)
+        item = ids[0]
+        self.assertEqual(request(first, "/api/submission", headers=submission), {"id": item})
 
         def vote(_):
             return request(first, f"/api/items/{item}/vote", "PUT", {"supported": True})

@@ -18,7 +18,7 @@ from .assets import ASSETS as PUBLIC_ASSETS, brand_assets
 from .events import configure, event, failure, finish_request, logger, rejection, runtime_settings, ui_event
 from .presentation import PAGE_SIZE, generated_assets, render_html
 from .auth import Auth, GOOGLE_SECONDS, SESSION_SECONDS
-from .store import Problem, Store, digest
+from .store import Problem, Store, Submission, digest
 
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = {"/": ("web-lambda/index.html", "text/html; charset=utf-8"), **PUBLIC_ASSETS}
@@ -297,11 +297,26 @@ class Handler(BaseHTTPRequestHandler):
             event("profile_updated", actor, request=self)
             self.security("profile_updated", actor)
             return self.respond(200, {"ok": True})
-        if self.command == "POST" and path == "/api/items":
+        token = self.headers.get("Idempotency-Key")
+        if self.command == "GET" and path == "/api/submission":
+            receipt = self.server.store.auth_get(Submission.storage_key(actor["id"], token))
+            if not receipt:
+                raise Problem("Submission not found", 404)
+            return self.respond(200, {"id": receipt["id"]})
+        if self.command == "POST" and path in ("/api/items", "/api/messages"):
             data = self.body()
-            item_id = self.server.store.create_item(actor["id"], data.get("title"), data.get("details", ""), client=self.client_details())
-            event("proposal_created", actor, item_id=item_id, request=self)
-            return self.respond(201, {"id": item_id})
+            submission = Submission(actor["id"], token, path, data) if token is not None else None
+            if path == "/api/items":
+                identifier = self.server.store.create_item(actor["id"], data.get("title"), data.get("details", ""),
+                                                           client=self.client_details(), submission=submission)
+                if not submission or not submission.replayed:
+                    event("proposal_created", actor, item_id=identifier, request=self)
+            else:
+                identifier = self.server.store.message(actor["id"], data.get("text"), data.get("reply_to"), submission=submission)
+                if not submission or not submission.replayed:
+                    event("chat_posted", actor, message_id=identifier, request=self)
+                    self.security("chat_posted", actor)
+            return self.respond(201, {"id": identifier})
         match = re.fullmatch(r"/api/items/([a-f0-9]{32})/vote", path)
         if self.command == "PUT" and match:
             supported = self.body().get("supported")
@@ -313,12 +328,6 @@ class Handler(BaseHTTPRequestHandler):
             if changed:
                 event("vote_added" if supported else "vote_withdrawn", actor, item_id=match[1], request=self)
             return self.respond(200, {"ok": True})
-        if self.command == "POST" and path == "/api/messages":
-            data = self.body()
-            message_id = self.server.store.message(actor["id"], data.get("text"), data.get("reply_to"))
-            event("chat_posted", actor, message_id=message_id, request=self)
-            self.security("chat_posted", actor)
-            return self.respond(201, {"id": message_id})
         raise Problem("Not found", 404)
 
     def handle_request(self):

@@ -328,7 +328,15 @@ login again when expired. Logout revokes the supplied bearer/browser session
 | POST | `/api/items` | `{"title":"Publish progress reports","details":"Optional context"}` |
 | PUT | `/api/items/<id>/vote` | `{"supported":true}` or `{"supported":false}` |
 | POST | `/api/messages` | `{"text":"Hello everyone"}` |
+| GET | `/api/submission` | Send the original `Idempotency-Key` header |
 | PUT | `/api/profile` | `{"name":"Alex","website_url":"https://example.com"}` |
+
+Proposal and message posts accept an optional `Idempotency-Key` header with
+32 lowercase hexadecimal characters. For 24 hours the same account can repeat
+the same request with that key to get the original ID and HTTP 201. Reusing
+the key for another path or payload returns 409. `GET /api/submission` returns
+the ID or 404 if that account has no current receipt. After a lost response the
+browser checks once and keeps the key for an unchanged retry on the same page
 
 Use `chat=0` on `GET /api/state` to skip chat reads and return an empty message list.
 Use `q` on `GET /api/state` to search titles and descriptions before pagination.

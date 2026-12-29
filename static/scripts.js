@@ -305,7 +305,7 @@ function recordUiEvent(event, fields = {}) {
 }
 
 let activeWrites = 0;
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, key) {
   if (method !== "GET") {
     activeWrites += 1;
     $("#request-spinner").hidden = false;
@@ -315,7 +315,10 @@ async function api(path, method = "GET", body) {
   try {
     const response = await fetch(path, {
       method, credentials: "same-origin", cache: "no-store", signal: controller.signal,
-      headers: body === undefined ? {} : { "Content-Type": "application/json", "X-Memo-Request": "1" },
+      headers: {
+        ...(body !== undefined && { "Content-Type": "application/json", "X-Memo-Request": "1" }),
+        ...(key && { "Idempotency-Key": key }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await response.json();
@@ -385,6 +388,33 @@ async function refresh(more = false) {
   } finally { renderLoadState(); }
 }
 
+// Keep one unresolved draft per form. A manual retry reuses its key until the outcome is known.
+const submissions = new Map();
+async function sendAction(path, method, body) {
+  if (path !== "/api/items" && path !== "/api/messages") return api(path, method, body);
+  const draft = JSON.stringify([state.snapshot.actor.id, body]);
+  let attempt = submissions.get(path);
+  if (attempt?.draft !== draft) {
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    attempt = { draft, key };
+    submissions.set(path, attempt);
+  }
+  let result;
+  try {
+    result = await api(path, method, body, attempt.key);
+  } catch (error) {
+    if (error.status && error.status < 500) throw error;
+    // The write may already have committed. Check once without repeating it.
+    try {
+      result = await api("/api/submission", "GET", undefined, attempt.key);
+    } catch {
+      throw new Error("Could not confirm your post. Retry without changing the text to check it again");
+    }
+  }
+  submissions.delete(path);
+  return result;
+}
+
 async function participate(path, method, body, label = "") {
   if (!state.snapshot?.actor) {
     pending.save(method, path, body, label, location.hash);
@@ -392,7 +422,7 @@ async function participate(path, method, body, label = "") {
     return null;
   }
   pending.take();
-  try { return await api(path, method, body); }
+  try { return await sendAction(path, method, body); }
   catch (error) {
     if (error.status !== 401) throw error;
     pending.save(method, path, body, label, location.hash);
@@ -759,7 +789,7 @@ async function resumeAction() {
   if (action.path === "/api/items") { $("#proposal-title").value = action.body.title; $("#proposal-details").value = action.body.details || ""; }
   if (action.path === "/api/messages") $("#chat-message").value = action.body.text;
   try {
-    const result = await api(action.path, action.method, action.body);
+    const result = await sendAction(action.path, action.method, action.body);
     if (action.path === "/api/items") {
       $("#proposal-form").reset();
       setText("#title-count", "0 / 160");

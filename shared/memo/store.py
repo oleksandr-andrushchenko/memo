@@ -23,6 +23,33 @@ class Problem(Exception):
         self.status = status
 
 
+class Submission:
+    """One actor's retryable POST. Persist only a fingerprint and the resulting ID."""
+
+    lifetime = 24 * 60 * 60
+
+    def __init__(self, actor_id, token, path, data):
+        self.key = self.storage_key(actor_id, token)
+        payload = json.dumps([path, data], sort_keys=True, separators=(",", ":"))
+        self.fingerprint = digest(payload)
+        self.replayed = False
+
+    @staticmethod
+    def storage_key(actor_id, token):
+        if not token or not re.fullmatch("[a-f0-9]{32}", token):
+            raise Problem("Invalid Idempotency-Key")
+        return f"submission:{actor_id}:{token}"
+
+    def replay(self, receipt):
+        if receipt["fingerprint"] != self.fingerprint:
+            raise Problem("This submission ID was already used for a different request", 409)
+        self.replayed = True
+        return receipt["id"]
+
+    def receipt(self, identifier):
+        return {"id": identifier, "fingerprint": self.fingerprint}
+
+
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -319,16 +346,35 @@ class Store:
                 days.setdefault(day, {})[kind + "_" + action] = count
         return audit.report(days.items(), period)
 
-    def create_item(self, actor_id, title, details="", *, client=None):
+    @staticmethod
+    def _previous_submission(db, submission):
+        # The enclosing BEGIN IMMEDIATE serializes competing requests.
+        row = db.execute("SELECT data FROM auth_records WHERE key=? AND expires>?",
+                         (submission.key, int(time.time()))).fetchone()
+        if row:
+            return submission.replay(json.loads(row["data"]))
+
+    @staticmethod
+    def _save_submission(db, submission, identifier):
+        stamp = int(time.time())
+        db.execute("DELETE FROM auth_records WHERE key LIKE 'submission:%' AND expires<=?", (stamp,))
+        db.execute("INSERT INTO auth_records VALUES (?, ?, ?)",
+                   (submission.key, json.dumps(submission.receipt(identifier)), stamp + submission.lifetime))
+
+    def create_item(self, actor_id, title, details="", *, client=None, submission=None):
         title = clean_text(title, "Proposal", 160, minimum=5)
         details = clean_text(details, "Details", 1000, minimum=0)
         item_id = uuid.uuid4().hex
         with self.connection(write=True) as db:
+            if submission and (previous := self._previous_submission(db, submission)):
+                return previous
             self._rate_limit(db, actor_id, "proposal", 5)
             db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?)", (
                 item_id, actor_id, title, details, now(),
             ))
             self._participate(db, item_id, actor_id, 0, client)
+            if submission:
+                self._save_submission(db, submission, item_id)
         return item_id
 
     def vote(self, actor_id, item_id, supported, *, allow_multiple_votes=True, client=None):
@@ -356,9 +402,11 @@ class Store:
                 self._participate(db, item_id, actor_id, 1 if supported else -1, client)
             return cursor.rowcount > 0
 
-    def message(self, actor_id, text, reply_to=None):
+    def message(self, actor_id, text, reply_to=None, *, submission=None):
         text = clean_text(text, "Message", 500)
         with self.connection(write=True) as db:
+            if submission and (previous := self._previous_submission(db, submission)):
+                return previous
             self._rate_limit(db, actor_id, "chat", 1, seconds=2)
             self._rate_limit(db, actor_id, "chat-minute", 20)
             cursor = db.execute(
@@ -370,6 +418,8 @@ class Store:
                         "SELECT 1 FROM messages WHERE id=?", (reply_to,)).fetchone():
                     raise Problem("Unknown reply target")
                 db.execute("INSERT INTO replies VALUES (?, ?)", (cursor.lastrowid, reply_to))
+            if submission:
+                self._save_submission(db, submission, cursor.lastrowid)
             return cursor.lastrowid
 
     def snapshot(self, actor_id=None, ranking="human", view="top", offset=0, item_id=None, limit=10, author_kind="all", search="", cursor=None, *, include_chat=True):
