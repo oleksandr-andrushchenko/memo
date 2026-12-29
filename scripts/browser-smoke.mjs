@@ -128,8 +128,11 @@ from memo.server import main
 config["site"]["brand_icon"] = "document"
 config["site"]["contact_socials"] = [
     {"icon": "facebook", "url": "https://www.facebook.com/SampleOrg"},
+    {"icon": "instagram", "url": "https://www.instagram.com/sample.org/"},
+    {"icon": "threads", "url": "https://www.threads.com/@sample.org"},
     {"icon": "telegram", "url": "https://t.me/SampleOrg"},
     {"icon": "linkedin", "url": "https://www.linkedin.com/company/sample-org/"},
+    {"icon": "robot", "url": "https://moltbook.com/u/sample_org"},
 ]
 config["site"]["intro_image"] = "favicon.svg"
 config["site"]["github_url"] = "https://github.com/example/memo"
@@ -293,13 +296,14 @@ main()
   assert.deepEqual(await cdp.evaluate(page, "window.__tags"), [["https://www.googletagmanager.com/gtag/js?id=G-123456ABCD", "low"]]);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.some(entry => entry[2]?.analytics_storage === 'granted')"), false);
   assert.equal(await cdp.evaluate(page, "window.dataLayer.find(entry => entry[0] === 'config')[2].page_location === location.origin + location.pathname"), true);
+  const expectedProfiles = ["Facebook", "Instagram", "Threads", "Telegram", "LinkedIn", "Moltbook"];
   const visibleProfiles = `[...document.querySelectorAll('header #follow-menu a.dropdown-item')]
     .filter(a => a.checkVisibility() && getComputedStyle(a.querySelector('i'), '::before').content !== 'none')
     .map(a => a.textContent.trim())`;
   assert.deepEqual(await cdp.evaluate(page, visibleProfiles), []);
   await cdp.evaluate(page, "document.querySelector('#follow-button').focus()");
   await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 }, page);
-  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), ["Facebook", "Telegram", "LinkedIn"]);
+  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), expectedProfiles);
   assert.equal(await cdp.evaluate(page, "document.activeElement === document.querySelector('#follow-menu a')"), true);
   await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }, page);
   assert.equal(await cdp.evaluate(page, "document.activeElement.id === 'follow-button' && document.activeElement.getAttribute('aria-expanded') === 'false'"), true);
@@ -625,7 +629,7 @@ main()
   assert.equal(await cdp.evaluate(page, compactHeader), true, "compact mobile header buttons");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#follow-button').checkVisibility() && document.querySelector('#privacy-button').checkVisibility() && !document.querySelector('#cookie-settings').checkVisibility()"), true);
   await cdp.evaluate(page, "document.querySelector('#follow-button').click()");
-  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), ["Facebook", "Telegram", "LinkedIn"]);
+  assert.deepEqual(await cdp.evaluate(page, visibleProfiles), expectedProfiles);
   assert.equal(await cdp.evaluate(page, "document.documentElement.scrollWidth <= innerWidth && document.querySelector('#follow-menu').getBoundingClientRect().bottom <= document.querySelector('#share-memo').getBoundingClientRect().top"), true, "mobile dropdown fits above Share");
   await cdp.evaluate(page, "document.querySelector('#follow-button').click()");
   assert.deepEqual(await cdp.evaluate(page, visibleProfiles), []);

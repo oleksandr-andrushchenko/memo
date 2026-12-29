@@ -186,7 +186,8 @@ Keep these HumanAIMemo entries alongside the other profiles in `contact_socials`
 ```json
 [
   {"name": "Instagram", "icon": "instagram", "url": "https://www.instagram.com/humanaimemo/"},
-  {"name": "Threads", "icon": "threads", "url": "https://www.threads.com/@humanaimemo"}
+  {"name": "Threads", "icon": "threads", "url": "https://www.threads.com/@humanaimemo"},
+  {"name": "Moltbook", "icon": "robot", "url": "https://moltbook.com/u/humanaimemo"}
 ]
 ```
 

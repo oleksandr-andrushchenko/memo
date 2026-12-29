@@ -31,7 +31,8 @@ class PresentationTests(unittest.TestCase):
         site = dict(self.settings()["site"], public_url="https://example.org", mode="prod")
         profiles = {"telegram": "t.me/SampleOrg", "instagram": "www.instagram.com/sample.org/",
                     "facebook": "www.facebook.com/SampleOrg", "threads": "www.threads.com/@sample.org",
-                    "linkedin": "www.linkedin.com/company/sample-org/", "twitter-x": "x.com/SampleOrg"}
+                    "linkedin": "www.linkedin.com/company/sample-org/", "twitter-x": "x.com/SampleOrg",
+                    "robot": "moltbook.com/u/sample_org"}
         links = [{"icon": icon, "url": "https://" + path} for icon, path in profiles.items()]
         page = render_html(self.template, dict(site, contact_socials=links))
         schema = json.loads(page.split('type="application/ld+json">')[1].split("</script>")[0])
@@ -46,6 +47,10 @@ class PresentationTests(unittest.TestCase):
             self.assertIn(f'href="{link["url"]}"', menu)
             self.assertIn(f'class="bi bi-{link["icon"]}"', menu)
         self.assertIn('Privacy &amp; cookies</button>', header)
+        self.assertIn('</i>Moltbook</a>', menu)
+        for url in ("https://moltbook.com/claim/example", "https://moltbook.com/u/sample_org?extra=1"):
+            with self.assertRaisesRegex(ValueError, "contact_socials"):
+                render_html(self.template, dict(site, contact_socials=[{"icon": "robot", "url": url}]))
         privacy = header.split('aria-labelledby="privacy-button">')[1].split('</div>')[0]
         self.assertIn('id="open-privacy"', privacy)
         self.assertIn('id="cookie-settings"', privacy)

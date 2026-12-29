@@ -91,6 +91,7 @@ SOCIAL_PROFILES = {
     "threads": ("Threads", r"(?:www\.)?threads\.(?:com|net)/@[\w.]+"),
     "twitter-x": ("X", r"(?:www\.)?x\.com/\w{1,15}"),
     "linkedin": ("LinkedIn", r"(?:www\.)?linkedin\.com/company/[\w-]+"),
+    "robot": ("Moltbook", r"(?:www\.)?moltbook\.com/u/[\w-]+"),
 }
 
 

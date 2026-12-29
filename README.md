@@ -223,7 +223,7 @@ Optional fields in `shared/data.json` let you tailor public copy and metadata:
 | `short_name` | Project name for saved shortcuts |
 | `brand_icon` | `document` by default. Select a folder under `static/branding/` |
 | `intro_image` | Optional SVG filename in that folder. Leave empty to hide the homepage illustration |
-| `contact_socials` | Verified public profiles appear in the header’s **Follow us** dropdown and production JSON-LD `sameAs`. The dropdown is hidden when the list is empty. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x` and `linkedin`. The platform determines the displayed name. Omit private chats, bots and personal accounts |
+| `contact_socials` | Verified public profiles appear in the header’s **Follow us** dropdown and production JSON-LD `sameAs`. The dropdown is hidden when the list is empty. Use the sibling projects’ format, e.g. `[{"icon":"telegram","name":"Telegram","url":"https://t.me/ExampleOrg"}]`. Supported icons are `telegram`, `facebook`, `instagram`, `threads`, `twitter-x`, `linkedin` and `robot` (Moltbook agent profiles). The platform determines the displayed name. Omit private chats, Telegram bots and personal accounts |
 | `social_image_alt` | Project name. Describe the selected artwork for screen readers |
 | `tagline` | Empty (About dialog) |
 | `seo_title` | The page heading followed by the project name |
