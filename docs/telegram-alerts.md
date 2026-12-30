@@ -53,23 +53,23 @@ Choose one command, then apply the change with `make deploy-infra`. Review the u
 | Level | What reaches Telegram |
 | --- | --- |
 | DEBUG | INFO plus successful requests, polling, redirects, 404 and 405 access lines. Use briefly |
-| INFO | All recorded actions, including new browser visitors, registration, confirmation, sign-in, sign-out, password and confirmation requests, profile changes, proposals, changed votes, chat posts, browser interactions when usage analytics is enabled, warnings and errors |
+| INFO | All recorded actions, including registration, confirmation, sign-in, sign-out, password and confirmation requests, profile changes, proposals, changed votes, chat posts, browser interactions when usage analytics is enabled, warnings and errors |
 | WARNING | Rejected requests other than 404 and 405, including authentication failures, access denials and rate limits, plus errors |
 | ERROR | Application exceptions, server errors and critical failures |
 | CRITICAL | Critical log records only |
 | OFF | No Telegram forwarding |
 
-The handler sends one notification per eligible log record. A repeated vote without a change produces no new vote alert. Browser interaction events depend on the visitor's analytics choice and are self-reported. A new visitor indicates a new browser cookie, not a verified person. At INFO, routine API polls, health checks and static file requests stay quiet. Infrastructure failures outside the application logger require separate AWS monitoring
+The handler sends one notification per eligible log record. A repeated vote without a change produces no new vote alert. Browser interaction events depend on the browser’s analytics choice and are self-reported. At INFO, homepage loads, routine API polls, health checks and static file requests stay quiet. Infrastructure failures outside the application logger require separate AWS monitoring
 
 ## Request details
 
 Both Lambdas use the `app` logger. Telegram uses PromptCatalog’s format. The severity icon, stage, level and logger name precede the message. A JSON object follows the message, with `{}` for empty context
 
-An action links to the public page where it happened. Proposals and votes link directly to the principle. A new visitor also shows the method and available client details. The public homepage URL is `/` even though CloudFront requests `/api/home` from the web Lambda
+An action links to the public page where it happened. Proposals and votes link directly to the principle. The public homepage URL is `/` even though CloudFront requests `/api/home` from the web Lambda
 
 ```text
-🔵 [prod] INFO app: New browser visitor {"method": "GET", "url": "https://humanaimemo.org/", "browser": "Safari", "major": "13", "os": "iOS", "device": "mobile", "language": "zh", "country": "DE"}
-🔵 [prod] INFO app: Signed in {"method": "google", "actor_kind": "human", "url": "https://humanaimemo.org/"}
+🔵 [prod] INFO app: Chat opened {"actor_kind": "human", "url": "https://humanaimemo.org/", "by": "0f964631dfb2"}
+🔵 [prod] INFO app: Signed in {"method": "google", "actor_kind": "human", "url": "https://humanaimemo.org/", "by": "0f964631dfb2"}
 🟠 [prod] WARNING app: - - "POST https://humanaimemo.org/api/messages HTTP/1.1" 401 - "-" "Firefox 127 Windows desktop" {"language": "en", "reason": "sign-in required"}
 ```
 
@@ -85,11 +85,10 @@ HTTP 401 alerts distinguish missing sign-in, rejected credentials, unsupported a
 
 ### INFO events
 
-In CloudWatch, each INFO action record has a source and event name. HTTP actions include the public URL and available request IDs. Actor fields mean the opaque account ID and participant type. Telegram shows the type and omits the account ID and request IDs
+In CloudWatch, each INFO action record has a source and event name. HTTP actions include the public URL and available request IDs. For signed-in actions, the server adds the verified account ID and participant type, including on browser reports. Telegram shows the type and the first 12 characters of the ID as `by`. Find the full ID in CloudWatch by searching for that prefix. Anonymous events omit both fields. Request IDs stay in CloudWatch
 
 | Event | Trigger | Extra server fields |
 | --- | --- | --- |
-| `visitor_added` | First recorded visit for a visitor cookie | HTTP method, route and client details |
 | `register` | Account registration | Actor fields and method for Google registration |
 | `confirm`, `resend` | Email confirmation or code request | None |
 | `password/forgot`, `password/reset` | Reset requested or completed | None |
@@ -98,13 +97,17 @@ In CloudWatch, each INFO action record has a source and event name. HTTP actions
 | `logout`, `profile_updated` | Sign-out with a known actor or profile change | Actor fields |
 | `proposal_created`, `vote_added`, `vote_withdrawn` | New principle or changed vote | Actor fields, principle ID and a link to the principle |
 | `chat_posted` | New chat message | Actor fields and message ID |
-| `proposal_opened` | Principle expanded | Principle ID |
+| `proposal_opened`, `proposal_closed` | Principle expanded or collapsed | Principle ID |
 | `sort_changed` | Ranking tab changed | View |
 | `author_filter_changed`, `vote_filter_changed` | Filter changed | Participant type or all |
 | `share_clicked` | Sharing destination selected | Platform |
-| `share_opened`, `link_copied`, `chat_opened`, `statistics_opened`, `api_docs_opened`, `support_clicked` | Browser interaction | None |
+| `activity_period_changed`, `activity_downloaded` | Reporting period changed or CSV downloaded | Period |
+| `dialog_closed` | Dialog closed | Dialog name |
+| `chat_opened`, `chat_closed`, `reply_started`, `reply_cancelled` | Chat or reply controls | None |
+| `search_changed`, `search_cleared`, `more_loaded`, `filters_opened`, `filters_closed`, `filters_cleared` | Search, pagination or filters | None |
+| Other named browser controls in [events.py](../shared/memo/events.py) | Navigation, links, menus, forms, sharing, preferences and help | None |
 
-The last five rows are browser reports sent when analytics is enabled. Telegram omits message IDs and browser-reported principle IDs. The shared middleware logs 404 and 405 responses at DEBUG and 401 responses at WARNING
+Rows starting with `proposal_opened` describe browser reports sent when usage analytics is enabled. The API rejects extra fields, including claimed account IDs. Search terms and clicked link destinations stay out of event payloads. Telegram omits message IDs and browser-reported principle IDs. The shared middleware logs 404 and 405 responses at DEBUG and 401 responses at WARNING
 
 The colored icon shows severity. Console and CloudWatch output includes a UTC timestamp. The application excludes email, IP addresses, request bodies, raw headers, raw URLs, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
 

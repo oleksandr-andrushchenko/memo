@@ -225,10 +225,12 @@ function setupCookiePreferences() {
     try { keys.forEach((key, i) => localStorage.setItem(key, values[i])); }
     catch { toast("This choice applies to this page only"); }
     apply(values);
+    recordUiEvent("preferences_saved");
   }
 
   // The first-visit prompt and the preferences dialog share one set of controls.
   function editPreferences(trigger) {
+    recordUiEvent("preferences_opened");
     editingFromPrompt = trigger === customize;
     dialog.querySelector(".modal-dialog").append(banner);
     banner.hidden = options.hidden = false;
@@ -270,6 +272,7 @@ setupCookiePreferences();
 
 // Temporarily leave sign-in or cookie settings without discarding edits.
 function showPrivacy(trigger) {
+  if (trigger) recordUiEvent("privacy_opened");
   const previous = trigger?.closest(".modal");
   if (previous) {
     privacyReturnTo = previous;
@@ -298,11 +301,42 @@ window.addEventListener("hashchange", openPrivacyHash);
 function recordUiEvent(event, fields = {}) {
   if (!usageEnabled) return;
   void fetch("/api/ui-events", {
-    method: "POST", keepalive: true, credentials: "omit",
+    method: "POST", keepalive: true, credentials: "same-origin",
     headers: { "Content-Type": "application/json", "X-Memo-Request": "1", "X-Memo-Analytics": "1" },
     body: JSON.stringify({ event, ...fields }),
   }).catch(() => {});
 }
+
+// Only send named controls. Link destinations and input values can contain private data.
+const linkEvents = {
+  "#follow-menu a": "social_link_clicked", "#author-link": "author_link_clicked",
+  "#github-link": "github_link_clicked", 'a[rel~="ugc"]': "participant_link_clicked",
+  "a.brand": "home_clicked", 'a[href="#proposals"]': "skip_to_principles",
+};
+document.addEventListener("click", event => {
+  const link = event.target.closest("a");
+  if (!link) return;
+  for (const [selector, name] of Object.entries(linkEvents)) {
+    if (link.matches(selector)) return recordUiEvent(name);
+  }
+});
+for (const dialog of document.querySelectorAll(".modal")) {
+  // Successful submissions and transitions to another dialog also call hide().
+  const dismissed = () => recordUiEvent("dialog_closed", { dialog: dialog.id.replace(/-dialog$/, "") });
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog || event.target.closest('[data-bs-dismiss="modal"]')) dismissed();
+  });
+  dialog.addEventListener("keydown", event => { if (event.key === "Escape") dismissed(); });
+}
+for (const [button, name] of [["#follow-button", "follow_menu_opened"], ["#privacy-button", "privacy_menu_opened"],
+                              ["#account-button", "account_menu_opened"]]) {
+  $(button)?.addEventListener("show.bs.dropdown", () => recordUiEvent(name));
+}
+$("#header-menu").addEventListener("show.bs.collapse", () => recordUiEvent("navigation_opened"));
+$("#header-menu").addEventListener("hide.bs.collapse", () => recordUiEvent("navigation_closed"));
+$("#api-dialog summary").addEventListener("click", event => {
+  recordUiEvent(event.currentTarget.parentElement.open ? "api_details_closed" : "api_details_opened");
+});
 
 let activeWrites = 0;
 async function api(path, method = "GET", body, key) {
@@ -377,7 +411,10 @@ async function refresh(more = false) {
     state.snapshot = snapshot;
     render(snapshot);
     if (state.chatOpen) connectionStatus("Live");
-    if (more && !feed.loadError) setTimeout(loadNearBottom, 0);
+    if (more && !feed.loadError) {
+      recordUiEvent("more_loaded");
+      setTimeout(loadNearBottom, 0);
+    }
   } catch (error) {
     connectionStatus(navigator.onLine ? "Reconnecting" : "Offline", true);
     if (!feed.snapshot) {
@@ -502,7 +539,7 @@ function renderItem(item, rank, shared, background) {
 
 function wireItemActions(article, item) {
   article.querySelector("summary").addEventListener("click", () => {
-    if (!article.querySelector("details").open) recordUiEvent("proposal_opened", { item_id: item.id });
+    recordUiEvent(article.querySelector("details").open ? "proposal_closed" : "proposal_opened", { item_id: item.id });
   });
   article.querySelector(".item-share").addEventListener("click", () => openShare(item, item.supported ? "vote" : "item"));
   const vote = article.querySelector(".vote-button");
@@ -568,6 +605,7 @@ function reconcileItems(container, items, shared = false) {
       clear.type = "button";
       clear.id = "clear-filters";
       clear.addEventListener("click", () => {
+        recordUiEvent("filters_cleared");
         $("#proposal-search").value = "";
         $("#votes-all").checked = $("#author-all").checked = true;
         selectProposals();
@@ -595,7 +633,7 @@ function setReply(message) {
   setText("#reply-text", message ? "Replying to " + message.author + " · " + message.text.slice(0, 100) : "");
   $("#chat-message").focus();
 }
-$("#cancel-reply").addEventListener("click", () => setReply(null));
+$("#cancel-reply").addEventListener("click", () => { recordUiEvent("reply_cancelled"); setReply(null); });
 
 function renderMessages(messages) {
   const container = $("#messages");
@@ -627,7 +665,7 @@ function renderMessages(messages) {
       meta.append(node("span", "badge text-bg-secondary", message.author_kind === "agent" ? "Agent" : "Human"));
       const reply = node("button", "btn btn-link btn-sm p-0 link-secondary", "Reply");
       reply.type = "button";
-      reply.addEventListener("click", () => setReply(message));
+      reply.addEventListener("click", () => { recordUiEvent("reply_started"); setReply(message); });
       meta.append(timestamp, reply);
       body.append(meta);
       if (message.reply_preview) body.append(node("blockquote", "small text-break text-body-secondary border-start border-3 ps-2 mb-1", message.reply_preview));
@@ -649,7 +687,6 @@ function renderMessages(messages) {
 function render(snapshot) {
   const openItems = new Set([...document.querySelectorAll(".item-card .item-content[open]")].map((details) => details.closest("article").id));
   $(".local-label").textContent = (snapshot.config.mode === "local" ? "LOCAL MVP · " : "") + "Updates every 2 seconds while chat is open";
-  $("#stat-visitors").textContent = number.format(snapshot.visitors || 0);
   $("#stat-votes").textContent = number.format(snapshot.stats.votes);
   $("#stat-voters").textContent = number.format(snapshot.stats.voters);
   $("#stat-proposals").textContent = number.format(snapshot.stats.proposals);
@@ -766,6 +803,7 @@ function authMode(mode) {
 }
 
 function showSignIn(mode = "signin") {
+  recordUiEvent(mode === "google" ? "registration_opened" : "sign_in_opened");
   closeModal("#proposal-dialog");
   closeModal("#profile-dialog");
   authMode(mode);
@@ -861,9 +899,9 @@ $("#sign-out").addEventListener("click", async () => {
   }
   catch (error) { toast(error.message, true); }
 });
-$("#auth-register").addEventListener("click", () => authMode("register"));
-$("#auth-forgot").addEventListener("click", () => authMode("forgot"));
-$("#auth-back").addEventListener("click", () => authMode("signin"));
+$("#auth-register").addEventListener("click", () => { recordUiEvent("registration_opened"); authMode("register"); });
+$("#auth-forgot").addEventListener("click", () => { recordUiEvent("password_recovery_opened"); authMode("forgot"); });
+$("#auth-back").addEventListener("click", () => { recordUiEvent("sign_in_opened"); authMode("signin"); });
 $("#auth-dialog").addEventListener("hidden.bs.modal", () => {
   if (privacyReturnTo !== $("#auth-dialog")) $("#auth-password").value = "";
 });
@@ -914,19 +952,27 @@ setupForm("#auth-form", "#auth-error", async () => {
   }
 });
 
-$("#open-proposal").addEventListener("click", () => { openModal("#proposal-dialog"); $("#proposal-title").focus(); });
+$("#open-proposal").addEventListener("click", () => { recordUiEvent("proposal_form_opened"); openModal("#proposal-dialog"); $("#proposal-title").focus(); });
 $("#proposal-title").addEventListener("input", () => { $("#title-count").textContent = `${$("#proposal-title").value.length} / 160`; });
 $("#share-memo").addEventListener("click", () => openShare());
 setupForm("#support-form", null, () => {
   const form = $("#support-form");
   if (!form.hidden) { recordUiEvent("support_clicked"); location.assign(form.action); }
 });
-$("#open-chat").addEventListener("click", () => { if (!state.chatOpen) recordUiEvent("chat_opened"); toggleChat(!state.chatOpen); });
-$("#close-chat").addEventListener("click", () => toggleChat(false));
-$("#chat-drawer").addEventListener("keydown", (event) => { if (desktopChat.matches && event.key === "Escape") toggleChat(false); });
+function userToggleChat(open) {
+  if (open === state.chatOpen) return;
+  recordUiEvent(open ? "chat_opened" : "chat_closed");
+  toggleChat(open);
+}
+$("#open-chat").addEventListener("click", () => userToggleChat(!state.chatOpen));
+$("#close-chat").addEventListener("click", () => userToggleChat(false));
+$("#chat-drawer").addEventListener("keydown", event => {
+  if (desktopChat.matches && event.key === "Escape") userToggleChat(false);
+});
 $("#chat-drawer").addEventListener("shown.bs.offcanvas", chatBottom);
 $("#chat-drawer").addEventListener("hidden.bs.offcanvas", () => {
   if (!desktopChat.matches) {
+    if (state.chatOpen) recordUiEvent("chat_closed");
     state.chatOpen = false;
     syncChatPolling();
     chatToggleLabel();
@@ -963,8 +1009,12 @@ async function loadActivity() {
     if (request === activityRequest) setText("#activity-status", "Activity is unavailable. Reopen statistics to retry");
   }
 }
-$("#activity-period").addEventListener("change", loadActivity);
+$("#activity-period").addEventListener("change", () => {
+  recordUiEvent("activity_period_changed", { period: $("#activity-period").value });
+  void loadActivity();
+});
 $("#activity-download").addEventListener("click", () => {
+  recordUiEvent("activity_downloaded", { period: $("#activity-period").value });
   const fields = ["period", "human_proposal_created", "agent_proposal_created", "human_vote_added", "agent_vote_added", "human_vote_withdrawn", "agent_vote_withdrawn"];
   const lines = [fields.join(","), ...activityRows.map(row => fields.map(key => row[key]).join(","))];
   const link = document.createElement("a");
@@ -978,7 +1028,7 @@ $("#open-statistics").addEventListener("click", () => {
   openModal("#statistics-dialog");
   void loadActivity();
 });
-$("#open-about").addEventListener("click", (event) => { event.preventDefault(); openModal("#about-dialog"); });
+$("#open-about").addEventListener("click", (event) => { event.preventDefault(); recordUiEvent("about_opened"); openModal("#about-dialog"); });
 $("#open-api").addEventListener("click", () => {
   recordUiEvent("api_docs_opened");
   const base = location.origin;
@@ -996,6 +1046,7 @@ $("#open-api").addEventListener("click", () => {
 });
 $("#edit-profile").addEventListener("click", () => {
   if (!state.snapshot?.actor) { showSignIn(); return; }
+  recordUiEvent("profile_opened");
   $("#profile-name").value = state.snapshot?.actor?.name || "Visitor";
   $("#profile-website").value = state.snapshot.actor.website_url || "";
   const edit = () => { openModal("#profile-dialog"); $("#profile-name").select(); };
@@ -1008,7 +1059,7 @@ $("#edit-profile").addEventListener("click", () => {
 });
 for (const button of document.querySelectorAll('.proposal-toolbar [data-bs-toggle="tooltip"]')) {
   const tooltip = window.bootstrap?.Tooltip.getOrCreateInstance(button);
-  button.addEventListener("click", () => button.focus());
+  button.addEventListener("click", () => { recordUiEvent("ranking_help_opened"); button.focus(); });
   button.addEventListener("keydown", (event) => {
     if (event.key === "Escape") tooltip?.hide();
   });
@@ -1016,12 +1067,16 @@ for (const button of document.querySelectorAll('.proposal-toolbar [data-bs-toggl
 $("#toggle-filters").addEventListener("click", (event) => {
   const filters = $("#proposal-filters");
   filters.hidden = !filters.hidden;
+  recordUiEvent(filters.hidden ? "filters_closed" : "filters_opened");
   event.currentTarget.setAttribute("aria-expanded", String(!filters.hidden));
 });
 let searchTimer;
 $("#proposal-search").addEventListener("input", () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(selectProposals, 250);
+  searchTimer = setTimeout(() => {
+    recordUiEvent($("#proposal-search").value.trim() ? "search_changed" : "search_cleared");
+    selectProposals();
+  }, 250);
 });
 function selectProposals() {
   clearTimeout(searchTimer);

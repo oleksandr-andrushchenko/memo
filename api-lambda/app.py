@@ -64,7 +64,7 @@ def activity(request: Request):
 @route("post", "ui-events")
 def record_ui_event(request: Request, data):
     request.state.store.auth_rate("ui:" + digest(request.state.address), 120, 60)
-    ui_event(data, None, request=request)
+    ui_event(data, get_opt_cur_user(request), request=request)
     if request.headers.get("X-Memo-Analytics") == "1":
         request.state.store.count_usage(request.state.client)
     return {"ok": True}

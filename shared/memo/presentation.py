@@ -35,7 +35,7 @@ def initial_state(snapshot, site, actor):
             "stats": {**{key: sum(group[key] for group in groups.values()) for key in ("votes", "voters", "proposals")}, "by_kind": groups},
             "messages": [], "shared_item": None, "total_items": total,
             "auth": {key: bool(auth.get(key, False)) for key in ("google_enabled", "local_email", "development_login")},
-            "visitors": int(snapshot.get("visitors", 0)), "ranking": "all", "view": "top",
+            "ranking": "all", "view": "top",
             "offset": 0, "limit": PAGE_SIZE, "has_more": len(items) < total,
             "next_cursor": snapshot.get("next_cursor")}
 
@@ -333,7 +333,7 @@ def render_html(template, site, snapshot=None, *, actor=None, gpc=False):
     template = re.sub(r'(?<=<!-- initial-results:start -->).*?(?=<!-- initial-results:end -->)', lambda _: f'\n<div id="items" class="d-grid gap-2" aria-busy="false">{cards}</div>\n', template, count=1, flags=re.DOTALL)
     payload = json.dumps(initial, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     template = re.sub(r'(<script type="application/json" id="initial-state">).*?(</script>)', lambda match: match[1] + payload + match[2], template, count=1, flags=re.DOTALL)
-    for element_id, value in (("stat-votes", initial["stats"]["votes"]), ("stat-voters", initial["stats"]["voters"]), ("stat-proposals", initial["total_items"]), ("stat-visitors", initial["visitors"])):
+    for element_id, value in (("stat-votes", initial["stats"]["votes"]), ("stat-voters", initial["stats"]["voters"]), ("stat-proposals", initial["total_items"])):
         template = re.sub(rf'(<strong id="{element_id}">).*?(</strong>)', lambda match: match[1] + f"{value:,}" + match[2], template, count=1)
     return re.sub(
         r"(?<=<!-- site-metadata:start -->).*?(?=<!-- site-metadata:end -->)",

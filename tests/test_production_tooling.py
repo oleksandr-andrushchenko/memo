@@ -214,7 +214,7 @@ class ProductionToolingTests(unittest.TestCase):
         link = self.root / "linked.env.prod"
         link.symlink_to(self.path)
         deployment = self.deployment(link)
-        deployment.invalidation_paths = ["/", "/index.html", "/scripts.js"]
+        deployment.invalidation_paths = ["/", "/index.html", "/scripts.mjs"]
         with patch.object(deployment, "output", return_value="distribution"), patch.object(deployment, "run") as run:
             deployment.execute("invalidate")
             self.assertEqual(run.call_args.args[0][-3:], deployment.invalidation_paths)
@@ -507,13 +507,7 @@ assert.equal(visit('new.example', '/social.png').uri, '/social.png');
         self.assertNotIn("AdminLinkProviderForUser", str(resources))
         self.assertEqual(resources["WebFunction"]["Properties"]["Environment"], resources["ApiFunction"]["Properties"]["Environment"])
         statements = resources["WebRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
-        writes = [entry for entry in statements if entry.get("Resource") == "DynamoDBTable.Arn" and "Condition" in entry]
-        self.assertEqual(len(writes), 1)
-        self.assertCountEqual(writes[0]["Action"], ["dynamodb:PutItem", "dynamodb:UpdateItem"])
-        self.assertEqual(writes[0]["Condition"], {
-            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["DIRECTORY#visitors", "STATS"]},
-            "Null": {"dynamodb:LeadingKeys": "false"},
-        })
+        self.assertEqual(sum(entry.get("Resource") == "DynamoDBTable.Arn" for entry in statements), 1)
         grants = {entry["Resource"]: entry["Action"] for entry in statements if "Resource" in entry and "Condition" not in entry}
         self.assertCountEqual(grants["DynamoDBTable.Arn"], ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"])
         self.assertEqual(grants["SecurityTable.Arn"], "dynamodb:PutItem")

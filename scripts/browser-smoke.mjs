@@ -231,12 +231,16 @@ main()
     window.__dropResponse = "";
     window.__usedCursor = false;
     window.__uiEvents = [];
+    window.__safeUiRequests = true;
     ${mockAnalytics}
     window.__writeIndicators = [];
     window.fetch = async (...args) => {
       const requestURL = new URL(args[0], location.href);
       if (requestURL.pathname === '/api/ui-events') {
-        window.__uiEvents.push(JSON.parse(args[1].body).event);
+        const data = JSON.parse(args[1].body);
+        window.__safeUiRequests &&= args[1].credentials === 'same-origin' &&
+          Object.keys(data).every(key => ['event', 'item_id', 'kind', 'view', 'platform', 'period', 'dialog'].includes(key));
+        window.__uiEvents.push(data.event);
       } else if (args[1]?.method === 'POST' || args[1]?.method === 'PUT') {
         window.__writeIndicators.push(document.querySelector('#request-spinner').checkVisibility());
       }
@@ -344,6 +348,7 @@ main()
   await clickPreference("customize-cookies");
   await cdp.evaluate(page, "document.querySelector('#cookie-dialog .btn-close').click()");
   assert.equal(await cdp.evaluate(page, "document.activeElement.id"), "customize-cookies", "return to prompt after customizing");
+  const eventsBeforeDecline = await cdp.evaluate(page, "window.__uiEvents.length");
   await clickPreference("decline-cookies");
   await cdp.evaluate(page, "window.__idle.shift()()");
   assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD'] && window.__tags.length === 1"), true);
@@ -352,6 +357,7 @@ main()
   await cdp.evaluate(page, "document.querySelector('#cookie-dialog .btn-close').click()");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#cookie-alert').hidden && !document.querySelector('#analytics-choice').checked"), true, "cancel restores saved choices");
   await clickPreference("cookie-settings");
+  assert.equal(await cdp.evaluate(page, "window.__uiEvents.length"), eventsBeforeDecline, "opting out stops interaction events");
   await clickPreference("analytics-choice");
   await clickPreference("microsoft-clarity-choice");
   await clickPreference("customize-cookies");
@@ -718,10 +724,14 @@ main()
   await writeFile(join(screenshotDirectory, "preview-mobile.png"), Buffer.from(screenshot.data, "base64"));
   await cdp.evaluate(page, "document.querySelector('#open-statistics').click()");
   await cdp.until(page, "document.querySelector('#statistics-dialog').classList.contains('show')", "mobile statistics layout");
-  assert.equal(await cdp.evaluate(page, statisticsRows), 2, "statistics occupy two rows on mobile");
+  assert.equal(await cdp.evaluate(page, statisticsRows), 1, "statistics occupy one row on mobile");
   assert.equal(await cdp.evaluate(page, "window.__writeIndicators.length > 5 && window.__writeIndicators.every(Boolean) && document.querySelector('#request-spinner').hidden"), true, "write indicators appear and clear");
+  assert.equal(await cdp.evaluate(page, "document.querySelectorAll('.stats-strip > .col').length"), 3);
+  assert.equal(await cdp.evaluate(page, "window.__safeUiRequests"), true, "use session cookies without sending identity fields");
   const events = await cdp.evaluate(page, "window.__uiEvents");
-  for (const event of ["author_filter_changed", "vote_filter_changed", "sort_changed", "proposal_opened", "chat_opened", "share_opened", "statistics_opened"]) {
+  for (const event of ["author_filter_changed", "vote_filter_changed", "sort_changed", "proposal_opened", "chat_opened",
+                       "chat_closed", "share_opened", "statistics_opened", "dialog_closed", "proposal_form_opened",
+                       "profile_opened", "preferences_saved", "privacy_opened", "follow_menu_opened"]) {
     assert.ok(events.includes(event), "missing UI event " + event);
   }
   // Exercise the full navigation and cookie handoff with only the provider mocked.

@@ -119,7 +119,6 @@ h1 { margin: 12px 0 8px; font-size: clamp(26px, 3.8vw, 36px); line-height: 1.2; 
 .profile-button { font-size: 12px; padding: 5px 3px; max-width: 230px; }
 .stats-strip strong { font-size: 26px; font-weight: 650; }
 .stats-strip .stat-label { font-size: 12px; line-height: 1.6; }
-.tiny-label { font-size: 10px; }
 .local-label { font-size: 11px; }
 .dialog-heading .eyebrow { font-size:9px; }
 .modal-body>p { font-size:12px; line-height:1.8; }

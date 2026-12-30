@@ -273,15 +273,6 @@ Resources:
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:BatchGetItem, dynamodb:Query]
                 Resource: !GetAtt DynamoDBTable.Arn
-              # A first visit inserts the hashed visitor ID and updates the site totals.
-              - Effect: Allow
-                Action: [dynamodb:PutItem, dynamodb:UpdateItem]
-                Resource: !GetAtt DynamoDBTable.Arn
-                Condition:
-                  ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: ['DIRECTORY#visitors', 'STATS']
-                  'Null':
-                    dynamodb:LeadingKeys: 'false'
               - Effect: Allow
                 Action: dynamodb:PutItem
                 Resource: !GetAtt SecurityTable.Arn

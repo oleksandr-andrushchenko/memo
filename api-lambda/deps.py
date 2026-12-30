@@ -18,6 +18,10 @@ def request_policy(request, route_name):
         actor = get_cur_user(request)
     elif route_name == "ui-events":
         actor = get_opt_cur_user(request)
+    elif route_name in ("activity", "auth/register", "auth/confirm", "auth/resend", "auth/password/forgot",
+                        "auth/password/reset", "auth/google/start"):
+        get_opt_cur_user(request)
+        return
     else:
         return
     if actor and request.method in ("POST", "PUT") and request.state.store.auth_get("ban:" + actor["id"]):

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from domain_models import (
-    SINGLE_VOTE_CONFLICT, Problem, account_id, clean_text, clean_website_url, digest, next_cursor, now, read_cursor,
+    SINGLE_VOTE_CONFLICT, Problem, account_id, clean_text, clean_website_url, next_cursor, now, read_cursor,
 )
 from . import audit
 
@@ -34,7 +34,6 @@ class Store:
                     id TEXT PRIMARY KEY, expires INTEGER NOT NULL, event TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS security_expiry ON security(expires);
-                CREATE TABLE IF NOT EXISTS visitors (id TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS actors (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL CHECK(kind IN ('human', 'agent')),
@@ -160,10 +159,6 @@ class Store:
                 raise Problem("Too many attempts. Please try again later", 429)
             db.execute("INSERT OR REPLACE INTO auth_records VALUES (?, ?, ?)", (key, json.dumps({"count": count + 1}), stamp + seconds))
             db.execute("DELETE FROM auth_records WHERE expires IS NOT NULL AND expires<=?", (stamp,))
-
-    def visit(self, token):
-        with self.connection(write=True) as db:
-            return db.execute("INSERT OR IGNORE INTO visitors VALUES (?)", (digest(token),)).rowcount > 0
 
     def rename(self, actor_id, name, *, website_url=None):
         name = clean_text(name, "Display name", 32)
@@ -410,12 +405,10 @@ class Store:
                 LEFT JOIN messages parent ON parent.id=r.parent_id
                 ORDER BY m.id DESC LIMIT 60
             """)][::-1] if include_chat else []
-            visitors = db.execute("SELECT COUNT(*) FROM visitors").fetchone()[0]
         return {
             "items": items, "shared_item": dict(shared) if shared else None,
             "stats": stats, "messages": messages, "total_items": total,
             "ranking": ranking, "view": view, "author_kind": author_kind, "offset": offset, "limit": limit,
             "next_cursor": next_cursor(items, ranking, view, author_kind, search, offset, total),
             "has_more": offset + len(items) < total, "updated_at": now(),
-            "visitors": visitors,
         }

@@ -68,7 +68,7 @@ def seed(store):
     for actor, text in zip(random.sample(authors, len(messages)), messages):
         store.message(actor["id"], without_final_period(text))
     print(f"Added {len(proposals)} example proposals, {sum(map(sum, counts))} sample votes, and {len(messages)} chat messages")
-    print("All sample participants are marked ‘demo’. No real visitor counts were invented")
+    print("All sample participants are marked ‘demo’")
 
 
 def main():

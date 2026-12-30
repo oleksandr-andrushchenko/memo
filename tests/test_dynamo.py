@@ -93,8 +93,6 @@ class DynamoTests(test_store.StoreTests):
 
     def test_counter_rebuild_is_guarded_and_read_only_by_default(self):
         store = self.store
-        store.visit("visitor")
-        store.visit("visitor")
         store.vote(self.human["id"], self.item, True)
         expected = store.snapshot()
         key = {"pk": "STATS", "sk": "site"}
@@ -103,7 +101,7 @@ class DynamoTests(test_store.StoreTests):
         self.assertIsNone(store.get(**key))
         self.assertEqual(store.snapshot()["stats"], expected["stats"])
         self.assertTrue(store.rebuild_totals(apply=True))
-        self.assertEqual(store.snapshot()["visitors"], 1)
+        self.assertNotIn("visitors", store.snapshot())
         store.client.update_item(TableName=store.table, Key=store.encode(key),
                                  UpdateExpression="SET human_votes=:bad", ExpressionAttributeValues=store.encode({":bad": 9}))
         self.assertFalse(store.rebuild_totals())

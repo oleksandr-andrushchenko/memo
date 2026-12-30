@@ -11,7 +11,7 @@ import uuid
 from botocore.exceptions import ClientError
 
 from domain_models import (
-    SINGLE_VOTE_CONFLICT, Problem, account_id, clean_text, clean_website_url, digest, next_cursor, now, page_key, read_cursor,
+    SINGLE_VOTE_CONFLICT, Problem, account_id, clean_text, clean_website_url, next_cursor, now, page_key, read_cursor,
 )
 from dynamo_access import DynamoAccess
 from . import audit
@@ -36,7 +36,7 @@ class DynamoStore(DynamoAccess):
         # computing their totals until an operator verifies and publishes them.
         if self.get("STATS", "site"):
             return
-        if any(self.query("DIRECTORY#" + group, limit=1) for group in ("actors", "items", "visitors")):
+        if any(self.query("DIRECTORY#" + group, limit=1) for group in ("actors", "items")):
             return
         try:
             self.client.put_item(TableName=self.table, ConditionExpression="attribute_not_exists(pk)",
@@ -46,7 +46,7 @@ class DynamoStore(DynamoAccess):
                 raise
 
     def count_totals(self, *, verify=False):
-        totals = {"visitors": len(self.query("DIRECTORY#visitors"))}
+        totals = {}
         keys = [{"pk": "ACTOR#" + row["sk"], "sk": "PROFILE"} for row in self.query("DIRECTORY#actors")]
         profiles = self.batch(keys, ("pk", "kind", "active_votes"))
         if len(profiles) != len(keys):
@@ -100,7 +100,7 @@ class DynamoStore(DynamoAccess):
     def display_totals(row):
         groups = {kind: {key: int(row.get(f"{kind}_{key}", 0)) for key in ("participants", "voters", "votes", "proposals")}
                   for kind in ("human", "agent")}
-        return groups, int(row.get("visitors", 0))
+        return groups
 
     def account(self, identity, name, kind="human"):
         if kind not in ("human", "agent"):
@@ -165,18 +165,6 @@ class DynamoStore(DynamoAccess):
             if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
                 raise Problem("Too many attempts. Please try again later", 429) from None
             raise
-
-    def visit(self, token):
-        key = {"pk": "DIRECTORY#visitors", "sk": digest(token)}
-        if self.get(**key):
-            return
-        self.initialize_totals()
-        try:
-            self.transact([self.put_action(key), self.totals_action(visitors=1)])
-            return True
-        except ClientError:
-            if not self.get(**key):
-                raise
 
     def rename(self, actor_id, name, *, website_url=None):
         name = clean_text(name, "Display name", 32)
@@ -512,7 +500,7 @@ class DynamoStore(DynamoAccess):
             raise Problem("Page size must be between 1 and 1000")
         offset, after = read_cursor(cursor, ranking, view, author_kind, search, offset)
         totals = self.get("STATS", "site")
-        stats, visitors = self.display_totals(totals if totals and totals.get("ready") else self.count_totals())
+        stats = self.display_totals(totals if totals and totals.get("ready") else self.count_totals())
         indexed = self.get("RANK#meta", "ready") is not None
         total = sum(group["proposals"] for kind, group in stats.items() if author_kind in ("all", kind))
         if indexed:
@@ -574,7 +562,7 @@ class DynamoStore(DynamoAccess):
             total = len(items)
             items = items[offset:offset + limit]
         return {"items": items, "shared_item": shared, "stats": stats, "messages": messages,
-                "total_items": total, "visitors": visitors, "ranking": ranking,
+                "total_items": total, "ranking": ranking,
                 "view": view, "author_kind": author_kind, "offset": offset, "limit": limit,
                 "next_cursor": next_cursor(items, ranking, view, author_kind, search, offset, total),
                 "has_more": offset + limit < total, "updated_at": now()}

@@ -82,7 +82,7 @@ class HTTPTests(unittest.TestCase):
         page = body.decode()
         initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
         self.assertEqual(initial["actor"], actor)
-        self.assertIn("memo_visitor=", response.headers.get("Set-Cookie"))
+        self.assertIsNone(response.headers.get("Set-Cookie"))
         self.assertEqual(next(entry for entry in initial["items"] if entry["id"] == item["id"])["supported"], 1)
         self.assertRegex(page, r'<span class="vote-caption\b[^"\n]*">Voted</span>')
         self.assertNotIn(headers["Cookie"].split("=", 1)[1], page)
@@ -129,7 +129,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_static_files_security_headers_and_no_file_disclosure(self):
-        for path in ("/", "/styles.css", "/scripts.js", "/share.mjs", "/feed.mjs", "/auth.mjs", "/forms.mjs", "/favicon.svg"):
+        for path in ("/", "/styles.css", "/scripts.mjs", "/share.mjs", "/feed.mjs", "/auth.mjs", "/forms.mjs", "/favicon.svg"):
             response, body = self.request("GET", path)
             self.assertEqual(response.status_code, 200, path)
             self.assertTrue(body)
@@ -191,12 +191,9 @@ class HTTPTests(unittest.TestCase):
             with patch.object(self, "store", store):
                 head, _ = self.request("HEAD", "/")
                 self.assertIsNone(head.headers.get("Set-Cookie"))
-                self.assertEqual(store.snapshot()["visitors"], 0)
                 response, body = self.request("GET", "/")
-                visitor = response.headers.get("Set-Cookie").split(";", 1)[0]
-                self.assertTrue(visitor.startswith("memo_visitor="))
-                self.request("GET", "/", headers={"Cookie": visitor})
-                self.assertEqual(store.snapshot()["visitors"], 1)
+                self.assertIsNone(response.headers.get("Set-Cookie"))
+                self.assertNotIn("visitors", store.snapshot())
         self.assertEqual(response.status_code, 200)
         page = body.decode()
         self.assertIn('id="item-' + item + '"', page)

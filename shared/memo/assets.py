@@ -4,7 +4,7 @@ import re
 
 ASSETS = {
     "/styles.css": ("static/styles.css", "text/css; charset=utf-8"),
-    "/scripts.js": ("static/scripts.js", "text/javascript; charset=utf-8"),
+    "/scripts.mjs": ("static/scripts.js", "text/javascript; charset=utf-8"),
     "/share.mjs": ("static/share.mjs", "text/javascript; charset=utf-8"),
     "/feed.mjs": ("static/feed.mjs", "text/javascript; charset=utf-8"),
     "/auth.mjs": ("static/auth.mjs", "text/javascript; charset=utf-8"),

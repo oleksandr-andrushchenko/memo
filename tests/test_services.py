@@ -90,7 +90,7 @@ class ServiceTests(unittest.TestCase):
             with urllib.request.urlopen(web + path, timeout=10) as response:
                 self.assertEqual(response.headers.get_content_type(), mime)
                 self.assertTrue(response.read())
-        with urllib.request.urlopen(web + "/scripts.js", timeout=10) as response:
+        with urllib.request.urlopen(web + "/scripts.mjs", timeout=10) as response:
             self.assertIn(b"sharingText", response.read())
         with urllib.request.urlopen(web + "/share.mjs", timeout=10) as response:
             self.assertIn(response.headers.get_content_type(), ("text/javascript", "application/javascript"))

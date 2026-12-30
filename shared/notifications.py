@@ -58,6 +58,9 @@ def get_request_log_context(request, status=None):
     """Allowlist request metadata without copying raw headers or client addresses."""
     method = request.method if request.method in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS") else "other"
     context = {"method": method, "url": _access_log_url(request)}
+    actor = getattr(request.state, "cur_user", None)
+    if actor:
+        context.update(actor_id=actor["id"], actor_kind=actor["kind"])
     route_name = request.scope.get("route_name")
     if route_name:
         context["route_name"] = route_name
@@ -132,6 +135,10 @@ class TelegramFormatter(ContextFormatter):
             # The HTTP access line already includes these fields.
             omit.update(("method", "url", "browser", "major", "os", "device"))
         fields = {key: value for key, value in context.items() if key not in omit}
+        # The prefix lets an operator find the full account in CloudWatch
+        # without forwarding the account ID, email or user-supplied name.
+        if re.fullmatch("[a-f0-9]{32}", context.get("actor_id", "")):
+            fields["by"] = context["actor_id"][:12]
         return " " + json.dumps(fields, ensure_ascii=False)
 
     def format(self, record):

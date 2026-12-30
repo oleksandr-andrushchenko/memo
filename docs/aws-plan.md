@@ -11,7 +11,7 @@ CloudFront serves static files from private S3 through Origin Access Control.
 The homepage and API use one uncached HTTP API. CloudFront rewrites `/` and
 `/index.html` to `/api/home`. The [exact route](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-routes.html)
 selects the web Lambda ahead of the API proxy. The web handler accepts only
-GET and HEAD. For GET, it reads the browser session, records the visitor and
+GET and HEAD. For GET, it reads the browser session and
 renders the current page with that account’s votes and the pagination cursor.
 The [origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html#managed-origin-request-policy-all-viewer-except-host-header)
 forwards cookies. The distribution disables homepage caching and the handler
@@ -37,9 +37,7 @@ allowlist and a content-derived version; `cf-cert.yml` creates a DNS-validated
 certificate in us-east-1. Main infrastructure retains DynamoDB and the site
 bucket, enables database point-in-time recovery and TTL, and gives each Lambda its own role.
 The web role reads the application table and writes access denials to the
-security table. Its [DynamoDB write permissions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
-on the application table are limited to the `DIRECTORY#visitors` and `STATS`
-partition keys for visitor counting. Both HTTP functions read four named runtime parameters and
+security table. Both HTTP functions read four named runtime parameters and
 use the trusted viewer address from CloudFront for IP blocking. See
 [production configuration](production-configuration.md) for bootstrap setup
 

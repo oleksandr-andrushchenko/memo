@@ -23,7 +23,7 @@ removes build artifacts only; it preserves configuration, locks, emails and data
 Targeted cache invalidation uses familiar commands:
 
 ```sh
-make drop-cdn-cache CDN_PATHS='/ /index.html /scripts.js /forms.mjs'
+make drop-cdn-cache CDN_PATHS='/ /index.html /scripts.mjs /forms.mjs'
 ```
 
 No paths are assumed: empty lists, wildcards, and directory paths are rejected.
@@ -135,9 +135,9 @@ are preserved. Publish the static files after the stack update
 
 Check `/` and `/index.html` in separate signed-in and anonymous browsers.
 Verify that each gets its own uncached HTML, that the account and selected
-votes match the session, and that reloads reuse the visitor cookie. The
+votes match the session, and that the homepage sets no cookies. The
 browser’s Network panel should show no `/api/` requests on an ordinary load.
-Check that HEAD has no body or visitor cookie, `/api/health` returns JSON and
+Check that HEAD has no body or cookies, `/api/health` returns JSON and
 the web and API log groups show the expected requests
 
 After that release, use `make deploy-web-lambda` for the homepage template and

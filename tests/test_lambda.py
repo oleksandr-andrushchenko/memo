@@ -69,41 +69,44 @@ class LambdaTests(unittest.TestCase):
             self.assertEqual(app_config.get_config()["blocked"], ())
             self.assertEqual(read.call_count, 2)
 
-    def test_alerts_cover_new_visitors_auth_and_only_changed_votes(self):
+    def test_alerts_skip_page_views_and_identify_signed_in_actions(self):
         self.addCleanup(configure_logging, {})
         with patch("notifications.send_message") as send:
             configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"})
-            visit, _ = self.request("GET", "/api/home")
-            self.request("GET", "/api/home", cookies=[visit["cookies"][0].split(";")[0]])
-            response, _ = self.login()
+            self.request("GET", "/api/home")
+            send.assert_not_called()
+            response, session = self.login()
             cookies = [response["cookies"][0].split(";")[0]]
             _, item = self.request("POST", "/api/items", {"title": "Private example"}, cookies)
             for support in (True, True, False, False):
                 self.request("PUT", "/api/items/" + item["id"] + "/vote", {"supported": support}, cookies)
             self.request("POST", "/api/messages", {"text": "Private message"}, cookies)
-            self.request("POST", "/api/ui-events", {"event": "statistics_opened"})
+            self.request("POST", "/api/ui-events", {"event": "statistics_opened"}, cookies)
             self.request("POST", "/api/auth/logout", {}, cookies)
             self.request("GET", "/api/state")
             alerts = [call.args[-1] for call in send.call_args_list]
-            for label in ("New browser visitor", "Account registered", "Email confirmed", "Signed in", "Principle proposed",
+            for label in ("Account registered", "Email confirmed", "Signed in", "Principle proposed",
                           "Vote added", "Vote withdrawn", "Chat message posted", "Statistics opened", "Signed out"):
                 self.assertEqual(sum(label in text for text in alerts), 1, label)
-            self.assertEqual(len(alerts), 10)
+            self.assertEqual(len(alerts), 9)
             self.assertTrue(all(len(text.splitlines()) == 1 for text in alerts))
             self.assertTrue(all(text.count("https://memo.example/") == 1 for text in alerts))
             self.assertTrue(all(text.startswith("🔵 [local] INFO app: ") for text in alerts))
             contexts = [json.loads(text[text.index("{"):]) for text in alerts]
-            self.assertEqual(contexts[3], {"method": "email", "actor_kind": "human", "url": "https://memo.example/"})
-            for alert in alerts[4:7]:
+            by = session["user"]["id"][:12]
+            self.assertTrue(all("by" not in context for context in contexts[:2]))
+            self.assertTrue(all(context["by"] == by for context in contexts[2:]))
+            self.assertEqual(contexts[2], {"method": "email", "actor_kind": "human", "url": "https://memo.example/", "by": by})
+            for alert in alerts[3:6]:
                 self.assertEqual(alert.count(item["id"]), 1)
                 self.assertEqual(json.loads(alert[alert.index("{"):])["url"], "https://memo.example/#item-" + item["id"])
-            self.assertEqual(contexts[7], {"actor_kind": "human", "url": "https://memo.example/"})
+            self.assertEqual(contexts[6], {"by": by, "actor_kind": "human", "url": "https://memo.example/"})
             for hidden in ("actor_id", "message_id", "/api/", "request", '"source"', '"event"', " · "):
                 self.assertNotIn(hidden, str(alerts))
-            for private in ("Private", "example.test", cookies[0]):
+            for private in ("Private", "example.test", cookies[0], session["user"]["id"]):
                 self.assertNotIn(private, str(alerts))
 
-    def test_telegram_visitor_uses_public_url_and_trusted_client_details(self):
+    def test_homepage_only_logs_a_sanitized_debug_access_line(self):
         self.settings["edge_secret"] = "private-origin"
         self.addCleanup(configure_logging, {})
         configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"}, stage="prod")
@@ -116,27 +119,30 @@ class LambdaTests(unittest.TestCase):
             "requestContext": {"http": {"method": "GET", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
         }
         with patch("notifications.send_message") as send, patch.object(logger, "handle", wraps=logger.handle) as logged:
+            logger.setLevel("DEBUG")
             gateway_request(request, self.store, self.settings, homepage=True)
+            send.assert_not_called()
+            self.assertEqual(logged.call_count, 1)
+            self.assertEqual(logged.call_args.args[0].levelname, "DEBUG")
             context = logged.call_args.args[0].context
-            self.assertEqual(context["event"], "visitor_added")
+            self.assertNotIn("event", context)
+            self.assertEqual((context["browser"], context["language"], context["country"]), ("Chrome", "fr", "CA"))
             self.assertEqual(context["gateway_request_id"], "gateway-123=")
             self.assertEqual(context["route_name"], "home")
-            self.assertEqual(context["url"], "https://memo.example/")
+            self.assertEqual(context["url"], "https://memo.example/api/home")
             self.assertNotIn("192.0.2.", str(context))
             self.assertNotIn("private", str(context))
             request.update(rawPath="/api/private", headers={"cloudfront-viewer-country": "CA"})
             request["requestContext"]["requestId"] = "private\nspoof"
             request["requestContext"]["http"]["protocol"] = 'HTTP/1.1"\nprivate'
             gateway_request(request, self.store, self.settings)
-        visitor, warning = [call.args[-1] for call in send.call_args_list]
-        self.assertEqual(visitor, '🔵 [prod] INFO app: New browser visitor {"method": "GET", "url": "https://memo.example/", '
-                         '"browser": "Chrome", "major": "120", "os": "Android", "device": "mobile", "language": "fr", "country": "CA"}')
+        warning, = [call.args[-1] for call in send.call_args_list]
         self.assertEqual(warning, '🟠 [prod] WARNING app: - - "GET https://memo.example/api/{unknown} -" 401 - "-" "-" '
                          '{"client": "api", "reason": "sign-in required"}')
         for hidden in ('"country"', "Chrome", "request_id", "\n"):
             self.assertNotIn(hidden, warning)
         for hidden in ("private", "192.0.2.", "code="):
-            self.assertNotIn(hidden, visitor + warning)
+            self.assertNotIn(hidden, warning)
 
     def test_debug_request_uses_only_a_safe_configured_origin(self):
         self.addCleanup(configure_logging, {})
@@ -226,7 +232,7 @@ class LambdaTests(unittest.TestCase):
         self.assertEqual(state["actor"]["id"], session["user"]["id"])
         self.assertEqual(response["headers"]["Cache-Control"], "no-store")
 
-    def test_homepage_renders_session_votes_and_visitor_before_javascript(self):
+    def test_homepage_renders_session_votes_before_javascript(self):
         login, session = self.login()
         event = {
             "rawPath": "/api/home", "headers": {"host": "api.execute-api.example"},
@@ -237,11 +243,7 @@ class LambdaTests(unittest.TestCase):
             first = gateway_request(event, self.store, self.settings, homepage=True)
         self.assertFalse(read.call_args.kwargs["include_chat"])
         self.assertNotIn("<article", first["body"])
-        visitor = first["cookies"][0]
-        self.assertTrue(visitor.startswith("memo_visitor="))
-        self.assertIn("; Secure", visitor)
-        self.assertIn("HttpOnly", visitor)
-        event["cookies"].append(visitor.split(";")[0])
+        self.assertFalse(first["cookies"])
         actor = session["user"]
         item = self.store.create_item(actor["id"], "Human dignity & AI", "Protect human dignity")
         self.store.vote(actor["id"], item, True)
@@ -250,9 +252,9 @@ class LambdaTests(unittest.TestCase):
         self.assertEqual(response["statusCode"], 200)
         self.assertEqual(response["headers"]["Content-Type"], "text/html; charset=utf-8")
         self.assertEqual(response["headers"]["Cache-Control"], "no-store")
-        self.assertEqual(response["cookies"], [visitor])
+        self.assertFalse(response["cookies"])
         page = response["body"]
-        for private in (session["access_token"], "lambda@example.test", visitor.split(";")[0].split("=")[1], "Chat stays out of the HTML"):
+        for private in (session["access_token"], "lambda@example.test", "Chat stays out of the HTML"):
             self.assertNotIn(private, page)
         self.assertTrue(page.startswith("<!doctype html>"))
         markup, state = page.split('id="initial-state">')
@@ -261,7 +263,8 @@ class LambdaTests(unittest.TestCase):
         self.assertIn("Protect human dignity", markup)
         snapshot = json.loads(state.split("</script>")[0])
         self.assertEqual(snapshot["actor"], actor)
-        self.assertEqual(snapshot["visitors"], 1)
+        self.assertNotIn("visitors", snapshot)
+        self.assertNotIn("stat-visitors", markup)
         self.assertEqual(snapshot["messages"], [])
         self.assertEqual(snapshot["items"][0]["id"], item)
         self.assertEqual(snapshot["items"][0]["supported"], 1)
@@ -270,13 +273,12 @@ class LambdaTests(unittest.TestCase):
         event["requestContext"]["http"]["method"] = "HEAD"
         head = gateway_request(event, self.store, self.settings, homepage=True)
         self.assertEqual((head["body"], head["cookies"]), ("", []))
-        self.assertEqual(self.store.snapshot()["visitors"], 1)
         event["requestContext"]["http"]["method"] = "GET"
         other = gateway_request(event, self.store, self.settings, homepage=True)
         anonymous = json.loads(other["body"].split('id="initial-state">')[1].split("</script>")[0])
         self.assertIsNone(anonymous["actor"])
         self.assertEqual(anonymous["items"][0]["supported"], 0)
-        self.assertEqual(anonymous["visitors"], 2)
+        self.assertNotIn("visitors", anonymous)
 
     def test_homepage_denies_blocked_viewers_before_reading_results(self):
         self.settings["edge_secret"] = "isolated-test-origin"

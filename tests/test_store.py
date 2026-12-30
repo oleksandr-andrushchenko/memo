@@ -297,7 +297,7 @@ class StoreTests(unittest.TestCase):
         self.store.account("provider:new-subject", "Later member")
         self.assertEqual(self.store.first_actor(), self.human)
 
-    def test_account_identity_auth_records_and_visitors_are_persistent(self):
+    def test_account_identity_and_auth_records_are_persistent(self):
         first = self.store.account("provider:subject", "Member", "agent")
         second = self.store.account("provider:subject", "Different name")
         self.assertEqual(first, second)
@@ -310,9 +310,7 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(self.store.auth_take("test-session"))
         self.store.auth_put("expired", {"secret": "no"}, expires=1)
         self.assertIsNone(self.store.auth_get("expired"))
-        self.store.visit("visitor")
-        self.store.visit("visitor")
-        self.assertEqual(self.store.snapshot()["visitors"], 1)
+        self.assertNotIn("visitors", self.store.snapshot())
 
 
 if __name__ == "__main__":

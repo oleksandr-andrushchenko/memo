@@ -109,22 +109,13 @@ class EventTests(unittest.TestCase):
                 self.assertEqual(get_request_log_context(request)["url"], "https://memo.example" + expected)
                 self.assertNotIn("private", get_access_log(request, 200)[1])
 
-    def test_visitor_context_leaves_request_ids_in_cloudwatch(self):
-        context = {"event": "visitor_added", "source": "backend", "url": "https://memo.example/", "method": "GET",
-                   "route_name": "home", "client": "browser", "browser": "Safari", "major": "13", "os": "iOS",
-                   "device": "mobile", "language": "zh", "country": "DE", "gateway_request_id": "gateway", "aws_request_id": "lambda"}
-        record = logger.makeRecord("app", logging.INFO, "", 0, "New browser visitor", (), None,
-                                   extra={"context": context})
-        telegram = TelegramFormatter("prod")
-        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: New browser visitor {"url": "https://memo.example/", '
-                         '"method": "GET", "browser": "Safari", "major": "13", "os": "iOS", "device": "mobile", '
-                         '"language": "zh", "country": "DE"}')
-        line = ContextFormatter("%(message)s").format(record)
-        self.assertEqual(json.loads(line.removeprefix("New browser visitor ")), context)
-        record.context = {"event": "visitor_added"}
-        self.assertEqual(telegram.format(record), "🔵 [prod] INFO app: New browser visitor {}")
-        record.context["client"] = "automated"
-        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: New browser visitor {"client": "automated"}')
+    def test_private_alerts_abbreviate_the_account_id_and_leave_request_ids_in_cloudwatch(self):
+        context = {"event": "chat_closed", "source": "frontend", "url": "https://memo.example/",
+                   "actor_id": "ab" * 16, "actor_kind": "human", "gateway_request_id": "gateway-123"}
+        record = logger.makeRecord("app", logging.INFO, "", 0, "Chat closed", (), None, extra={"context": context})
+        self.assertEqual(TelegramFormatter("prod").format(record), '🔵 [prod] INFO app: Chat closed {"url": "https://memo.example/", '
+                         '"actor_kind": "human", "by": "abababababab"}')
+        self.assertEqual(json.loads(ContextFormatter().format(record).removeprefix("Chat closed ")), context)
 
     def test_browser_alerts_keep_choices_and_omit_submitted_ids(self):
         with self.assertLogs(logger, logging.INFO) as logs:

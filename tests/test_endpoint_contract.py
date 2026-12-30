@@ -96,17 +96,18 @@ class EndpointContract:
         for value in private.split():
             self.assertNotIn(value, str(records.output) + str(records.records[0].context))
 
-    def test_request_logs_classify_visitors_and_explain_unauthorized_requests(self):
+    def test_request_logs_classify_clients_and_explain_unauthorized_requests(self):
         headers = {"User-Agent": "Windows Firefox/127.0 private", "Accept-Language": "en-US",
                    "CloudFront-Viewer-Country": "DE", "Referer": "https://example.org/private"}
-        with self.assertLogs("app", "INFO") as logs:
+        with self.assertLogs("app", "DEBUG") as logs:
             self.expect("GET", "/api/home?q=private", headers=headers)
             self.expect("GET", "/api/private?code=private", headers={"User-Agent": "examplebot"}, status=401)
             self.expect("GET", "/api/auth/me", headers={"Authorization": "Bearer private"}, status=401)
             self.expect("POST", "/api/messages", {}, headers={"Cookie": "memo_session=private"}, status=401)
-        visitor, unknown, token, session = logs.records
-        self.assertEqual(visitor.context, {
-            "source": "backend", "event": "visitor_added", "method": "GET", "url": "https://memo.example/",
+        home, unknown, token, session = logs.records
+        self.assertEqual(home.levelname, "DEBUG")
+        self.assertEqual(home.context, {
+            "method": "GET", "url": "https://memo.example/api/home",
             "route_name": "home", "client": "browser", "browser": "Firefox",
             "major": "127", "os": "Windows", "device": "desktop", "language": "en",
         })
@@ -120,13 +121,12 @@ class EndpointContract:
             for hidden in ("private", "127.0.0.1"):
                 self.assertNotIn(hidden, record.message + str(record.context))
 
-    def test_access_lines_use_final_status_for_failed_visits_and_redirects(self):
+    def test_access_lines_use_final_status_for_failed_homepage_and_redirects(self):
         with self.assertLogs("app", "DEBUG") as logs:
             with patch.object(self.store, "snapshot", side_effect=Problem("Invalid page")):
                 self.expect("GET", "/api/home", status=400)
             self.expect("GET", "/api/auth/google/callback?code=private", status=303)
-        visit, rejected, failure, redirected = logs.records
-        self.assertEqual(visit.message, "New browser visitor")
+        rejected, failure, redirected = logs.records
         self.assertIn('/api/home HTTP/1.1" 400 ', rejected.message)
         self.assertEqual(failure.message, "Google sign-in failed")
         self.assertGreaterEqual(failure.context["status"], 400)
@@ -211,20 +211,31 @@ class EndpointContract:
             self.assertTrue(self.expect("GET", "/api/state").body["auth"]["development_login"])
             self.expect("GET", "/api/auth/me", headers=self.bearer(login))
 
-    def test_visitor_session_reuses_cookie_without_creating_account(self):
-        public = self.expect("GET", "/api/state?visit=1")
-        self.assertEqual(public.body["visitors"], 0)
-        self.assertFalse(public.cookies)
-        first = self.expect("GET", "/api/home")
-        self.assertIsNone(first.body["actor"])
-        self.assertEqual(first.body["visitors"], 1)
-        cookie = self.cookie(first, "memo_visitor")
-        self.assertIn("HttpOnly", first.cookies[0])
-        second = self.expect("GET", "/api/home", headers={"Cookie": cookie})
-        self.assertEqual(self.cookie(second, "memo_visitor"), cookie)
-        self.assertEqual(second.body["visitors"], 1)
-        self.assertIn("SameSite=Lax", first.cookies[0])
-        self.assertEqual(self.expect("GET", "/api/state").body["visitors"], 1)
+    def test_home_and_state_do_not_track_visits(self):
+        with self.assertNoLogs("app", "INFO"):
+            for path in ("/api/state", "/api/home"):
+                response = self.expect("GET", path, headers={"Cookie": "memo_visitor=old"})
+                self.assertFalse(response.cookies)
+                self.assertIsNone(response.body["actor"])
+                self.assertNotIn("visitors", response.body)
+
+    def test_ui_events_use_only_a_verified_session_or_bearer(self):
+        login = self.login()
+        actor = login.body["user"]
+        for headers in (self.bearer(login), {"Cookie": self.cookie(login, "memo_session")}, {}, {"Cookie": "memo_session=invalid"}):
+            with self.assertLogs("app", "DEBUG") as logs:
+                self.expect("POST", "/api/ui-events", {"event": "chat_closed"}, headers=headers)
+            action, access = logs.records
+            self.assertEqual(action.context["event"], "chat_closed")
+            for record in (action, access):
+                if headers and headers.get("Cookie") != "memo_session=invalid":
+                    self.assertEqual(record.context["actor_id"], actor["id"])
+                    self.assertEqual(record.context["actor_kind"], actor["kind"])
+                else:
+                    self.assertNotIn("actor_id", record.context)
+                    self.assertNotIn("actor_kind", record.context)
+        for key in ("actor_id", "actor_kind", "user_id", "text"):
+            self.expect("POST", "/api/ui-events", {"event": "search_changed", key: "forged"}, status=400)
 
     def test_register_confirm_login_me_and_logout_revoke_only_that_session(self):
         login = self.login()
@@ -275,9 +286,7 @@ class EndpointContract:
         self.assertIn("Confirm your email", denied.body["error"])
         self.assertNotIn("access_token", denied.body)
         self.assertFalse(denied.cookies)
-        visitor = self.expect("GET", "/api/home")
-        headers = {"Cookie": self.cookie(visitor, "memo_visitor")}
-        self.assertIsNone(visitor.body["actor"])
+        headers = {}
         for method, path, body in (
             ("POST", "/api/items", {"title": "An unverified proposal."}),
             ("PUT", "/api/items/" + "0" * 32 + "/vote", {"supported": True}),
