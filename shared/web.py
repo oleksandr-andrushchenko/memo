@@ -40,6 +40,7 @@ class Application(Starlette):
     def _route(self, method, path, *, name, status_code=200):
         def register(endpoint):
             async def dispatch(request):
+                request.scope["route_name"] = name
                 if self.request_policy:
                     await to_thread(self.request_policy, request, name)
                 params = dict(request.path_params)

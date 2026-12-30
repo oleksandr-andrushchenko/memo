@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
-from memo.events import LEVELS, send_message, telegram_api
+from notifications import LEVELS, send_message, telegram_api
 from production_config import aws_json, bootstrap_values, ensure_record, parameter_type
 from production_lock import production_lock
 

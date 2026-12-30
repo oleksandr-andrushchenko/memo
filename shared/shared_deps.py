@@ -2,9 +2,10 @@
 
 from starlette.requests import Request
 
+from app_logging import logger
 from domain_models import Problem
 from memo import audit
-from memo.events import failure
+from notifications import get_request_log_context
 
 
 def session_token(request: Request):
@@ -45,4 +46,6 @@ def security(request, action, actor=None):
     try:
         request.state.store.record_security(audit.security_record(action, request.state.client, actor))
     except Exception as error:
-        failure("Security event unavailable", error, request=request)
+        logger.error("Security event unavailable", extra={"context": {
+            **get_request_log_context(request), "error_type": type(error).__name__,
+        }})

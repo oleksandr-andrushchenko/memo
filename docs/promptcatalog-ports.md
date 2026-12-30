@@ -2,6 +2,8 @@
 
 | PromptCatalog work | Memo adaptation |
 | --- | --- |
+| `d9d8757`, `7fd1b9e`, `8baa81c`, `0018485`, `4c8effb` | Share the app logger and UTC console formatter. Send severity, stage, readable messages and filtered JSON context to Telegram |
+| `e83ec84`, `7344be5`, `c38b0c9`, `3ceb01a`, `83c96a1` | Separate action messages with principle links from final HTTP access logs. Keep 404 and 405 at DEBUG and redact private request fields |
 | `2e5fbd5`, `289e424`, `bd37bba`, `5ef329d` | Use the sibling's Lambda entry points, ASGI adapter, invocation workers and separate Starlette applications with named controllers for Memo routes |
 | `c38b0c9`, `6d5bf52`, `413f29d` | Load settings at startup and share request middleware and IP checks. Keep private values in Parameter Store and use their versions to update both environments |
 | `4c8effb` | Separate per-worker DynamoDB access from Memo's schema, vote transactions and submission receipts |

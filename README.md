@@ -548,11 +548,13 @@ See [participation history and security records](docs/participation-history.md) 
 
 ## Event logging and moderation
 
-The `memo.events` logger writes JSON at INFO for new visitors and successful account, proposal,
-vote and chat actions. Retried votes log only a change. With analytics enabled, the browser submits
+Both Lambdas use the `app` logger in `shared/app_logging.py`. Action messages
+carry JSON context for CloudWatch and Telegram. New visitors and successful
+account, proposal, vote and chat actions use INFO. Retried votes log only a change. With analytics enabled, the browser submits
 allowlisted interaction events to `POST /api/ui-events` with the normal JSON
-and origin checks. Frontend events are untrusted and rate limited. Routine
-polls stay quiet. Rate limits log at WARNING and server failures at ERROR.
+and origin checks. Frontend events are untrusted and rate limited. The request
+middleware logs the final status separately. Routine requests, redirects, 404
+and 405 use DEBUG. Other client errors use WARNING and server failures use ERROR.
 Events can include opaque actor and proposal IDs and participant types. They
 exclude search strings, message bodies, proposal text and credentials
 

@@ -28,7 +28,7 @@ python3 scripts/telegram_alerts.py setup
 
 4. Paste the token only at the hidden terminal prompt. The utility checks the bot with `getMe` and checks for a webhook. It prints the bot username and a new `/start` message. Open that bot privately, press Start, send the exact message from the terminal and press Enter in the terminal. Do not send the token to the bot
 5. The utility reads [getUpdates](https://core.telegram.org/bots/api#getupdates) and accepts only a private message with that exact challenge from the matching sender. It refuses ambiguous matches and different existing destinations. Type `yes` to send one connection test to the verified chat and save the settings at INFO. A failed test stops before any write
-6. Check for the connection test in Telegram, then rerun `status`. A setup test checks the bot connection. Apply the saved settings with `make deploy-infra`. After both functions update, sign in on the site. Look for a blue sign-in alert with the project name, production stage, participant type and UTC time
+6. Check for the connection test in Telegram, then rerun `status`. A setup test checks the bot connection. Apply the saved settings with `make deploy-infra`. After both functions update, sign in on the site. Look for a blue sign-in alert with the production stage, participant type and sign-in method
 
 Use an operator identity with `ssm:GetParameters`, `ssm:GetParameter`, `ssm:PutParameter` and appropriate key access for the following parameters. The existing shared production lock covers setup and changes. Exit the setup command if you need to release the lock while waiting for a chat message
 
@@ -52,9 +52,9 @@ Choose one command, then apply the change with `make deploy-infra`. Review the u
 
 | Level | What reaches Telegram |
 | --- | --- |
-| DEBUG | INFO plus successful request diagnostics including polling. Use briefly |
-| INFO | All recorded actions, including new browser visitors, registration, confirmation, sign-in, sign-out, password and confirmation requests, profile changes, proposals, changed votes, chat posts, browser interactions when usage analytics is enabled, 404s, warnings and errors |
-| WARNING | Rejected requests other than 404s, including authentication failures, access denials and rate limits, plus errors |
+| DEBUG | INFO plus successful requests, polling, redirects, 404 and 405 access lines. Use briefly |
+| INFO | All recorded actions, including new browser visitors, registration, confirmation, sign-in, sign-out, password and confirmation requests, profile changes, proposals, changed votes, chat posts, browser interactions when usage analytics is enabled, warnings and errors |
+| WARNING | Rejected requests other than 404 and 405, including authentication failures, access denials and rate limits, plus errors |
 | ERROR | Application exceptions, server errors and critical failures |
 | CRITICAL | Critical log records only |
 | OFF | No Telegram forwarding |
@@ -63,15 +63,16 @@ The handler sends one notification per eligible log record. A repeated vote with
 
 ## Request details
 
-Telegram shows each request event on one line. The access log fields give the method, destination, HTTP version, response status and browser summary. The trailing JSON holds the event, client type, country, language, request ID, project and UTC time when available
+Both Lambdas use the `app` logger. Each action has a short message and structured JSON context. HTTP access records are separate and use the actual response status. The following examples show a successful action and a rejected request
 
 ```text
-🔵 [prod] INFO app: - - "GET https://humanaimemo.org/api/home HTTP/1.1" 200 - "-" "Chrome 137 Windows desktop" {"event":"New browser visitor","client":"browser","country":"KR","language":"en","request_id":"example-id","project":"Human–AI Memorandum","time":"2026-12-24T02:35:51Z"}
+🔵 [prod] INFO app: New browser visitor {"source":"backend","event":"visitor_added","request":{"method":"GET","url":"https://humanaimemo.org/api/home","route_name":"home","client":"browser"}}
+🟠 [prod] WARNING app: - - "GET https://humanaimemo.org/api/{unknown} HTTP/1.1" 401 - "-" "-" {"method":"GET","url":"https://humanaimemo.org/api/{unknown}","reason":"sign-in required"}
 ```
 
-A dash marks a withheld or unavailable field, including the client IP, user identity, response size and referrer. The destination combines the configured public origin with a recognized route. Without a configured origin, the alert uses the route alone. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use `request_id` to find the API Gateway access log entry in CloudWatch
+A dash marks a withheld or unavailable field, including the client IP, user identity, response size and referrer. The destination combines the configured public origin with a recognized route. Without a configured origin, the alert uses the route alone. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use `gateway_request_id` for the API Gateway access log and `aws_request_id` for the Lambda invocation when available
 
-The HTTP version comes from the local HTTP server or API Gateway. The status reflects the response sent by the application. For a rejected Google sign-in callback, the access line shows the 303 redirect and the event includes the underlying error status
+The HTTP version comes from the local HTTP server or API Gateway. The status reflects the response sent by the application. For a rejected Google sign-in callback, a DEBUG access line shows the 303 redirect and a separate warning includes the underlying error status
 
 Only a verified CloudFront request supplies country. Browser, operating system, device and primary language are estimates from self-reported headers. A bot can appear to be a browser
 
@@ -90,7 +91,7 @@ Each INFO action record has a source, event name and request details for HTTP ac
 | `google/start` | Google sign-in started | None |
 | `login` | Successful sign-in | Actor fields and method |
 | `logout`, `profile_updated` | Sign-out with a known actor or profile change | Actor fields |
-| `proposal_created`, `vote_added`, `vote_withdrawn` | New principle or changed vote | Actor fields and principle ID |
+| `proposal_created`, `vote_added`, `vote_withdrawn` | New principle or changed vote | Actor fields, principle ID and a link to the principle |
 | `chat_posted` | New chat message | Actor fields and message ID |
 | `proposal_opened` | Principle expanded | Principle ID |
 | `sort_changed` | Ranking tab changed | View |
@@ -98,9 +99,9 @@ Each INFO action record has a source, event name and request details for HTTP ac
 | `share_clicked` | Sharing destination selected | Platform |
 | `share_opened`, `link_copied`, `chat_opened`, `statistics_opened`, `api_docs_opened`, `support_clicked` | Browser interaction | None |
 
-The last five rows are browser reports sent when analytics is enabled. Telegram omits message IDs and browser-reported principle IDs. HTTP 404 rejections also use INFO through `logger.log`. HTTP 401 rejections use WARNING
+The last five rows are browser reports sent when analytics is enabled. Telegram omits message IDs and browser-reported principle IDs. The shared middleware logs 404 and 405 responses at DEBUG and 401 responses at WARNING
 
-Alerts include stage, project, severity and UTC time. They exclude email, IP addresses, request bodies, raw headers, raw URLs, query strings, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
+Alerts include stage, severity and logger name. The console and CloudWatch format includes a UTC timestamp. They exclude email, IP addresses, request bodies, raw headers, raw URLs, query strings, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
 
 Delivery uses [sendMessage](https://core.telegram.org/bots/api#sendmessage) synchronously with a two-second network timeout per part and no automatic retries. [Telegram rate limits](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this) and network failures can drop messages. Check CloudWatch for `Telegram delivery failed`. The permanent voting audit remains independent of Telegram. Use WARNING or OFF if traffic becomes noisy
 

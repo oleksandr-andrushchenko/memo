@@ -9,7 +9,7 @@ import app_config
 from app_config import load_config
 from ip_blacklist import load_blacklist
 from app_helpers import api, gateway_request, web
-from memo.events import configure
+from app_logging import configure_logging
 from memo.store import Store
 from auth_helpers import email_code
 
@@ -44,7 +44,7 @@ class LambdaTests(unittest.TestCase):
         from request_middleware import register_request_middleware
         from web import Application
 
-        self.addCleanup(configure, {})
+        self.addCleanup(configure_logging, {})
         self.addCleanup(app_config.get_config.cache_clear)
         app_config.get_config.cache_clear()
         with patch("app_config.runtime_settings", return_value={"IP_BLACKLIST": "192.0.2.1"}) as read:
@@ -63,16 +63,16 @@ class LambdaTests(unittest.TestCase):
         self.addCleanup(app_config.get_config.cache_clear)
         app_config.get_config.cache_clear()
         with patch("app_config.runtime_settings", side_effect=[TimeoutError("secret"), {}]) as read:
-            with self.assertLogs(level="ERROR") as logs, self.assertRaisesRegex(RuntimeError, "configuration unavailable"):
+            with self.assertLogs("app", level="ERROR") as logs, self.assertRaisesRegex(RuntimeError, "configuration unavailable"):
                 app_config.get_config()
             self.assertNotIn("secret", str(logs.output))
             self.assertEqual(app_config.get_config()["blocked"], ())
             self.assertEqual(read.call_count, 2)
 
     def test_alerts_cover_new_visitors_auth_and_only_changed_votes(self):
-        self.addCleanup(configure, {})
-        with patch("memo.events.send_message") as send:
-            configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"})
+        self.addCleanup(configure_logging, {})
+        with patch("notifications.send_message") as send:
+            configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"})
             visit, _ = self.request("GET", "/api/home")
             self.request("GET", "/api/home", cookies=[visit["cookies"][0].split(";")[0]])
             response, _ = self.login()
@@ -90,16 +90,20 @@ class LambdaTests(unittest.TestCase):
                 self.assertEqual(sum(label in text for text in alerts), 1, label)
             self.assertEqual(len(alerts), 10)
             self.assertTrue(all(len(text.splitlines()) == 1 for text in alerts))
-            self.assertIn('"POST https://memo.example/api/items -" 201 ', alerts[4])
-            self.assertIn('"PUT https://memo.example/api/items/{id}/vote -" 200 ', alerts[5])
-            self.assertIn('"POST https://memo.example/api/messages -" 201 ', alerts[7])
+            self.assertIn('"url":"https://memo.example/api/items"', alerts[4])
+            for alert in alerts[4:7]:
+                self.assertIn("https://memo.example/#item-" + item["id"], alert)
+            self.assertIn('"url":"https://memo.example/api/items/{id}/vote"', alerts[5])
+            self.assertIn('"url":"https://memo.example/api/messages"', alerts[7])
+            for hidden in ("actor_id", "message_id"):
+                self.assertNotIn(hidden, str(alerts))
             for private in ("Private", "example.test", cookies[0]):
                 self.assertNotIn(private, str(alerts))
 
     def test_telegram_request_metadata_uses_trusted_edge_and_gateway_id(self):
         self.settings["edge_secret"] = "private-origin"
-        self.addCleanup(configure, {})
-        configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"}, stage="prod")
+        self.addCleanup(configure_logging, {})
+        configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"}, stage="prod")
         request = {
             "rawPath": "/api/home", "rawQueryString": "code=private",
             "headers": {"x-memo-origin": "private-origin", "cloudfront-viewer-country": "CA",
@@ -108,20 +112,24 @@ class LambdaTests(unittest.TestCase):
                         "referer": "https://private.example/?code=private"},
             "requestContext": {"http": {"method": "GET", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
         }
-        with patch("memo.events.send_message") as send:
+        with patch("notifications.send_message") as send:
             gateway_request(request, self.store, self.settings, homepage=True)
             request.update(rawPath="/api/private", headers={"cloudfront-viewer-country": "CA"})
             request["requestContext"]["requestId"] = "private\nspoof"
             request["requestContext"]["http"]["protocol"] = 'HTTP/1.1"\nprivate'
             gateway_request(request, self.store, self.settings)
         visitor, warning = [call.args[-1] for call in send.call_args_list]
-        prefix = '🔵 [prod] INFO app: - - "GET https://memo.example/api/home HTTP/1.1" 200 - "-" "Chrome 120 Android mobile" '
+        prefix = '🔵 [prod] INFO app: New browser visitor '
         self.assertTrue(visitor.startswith(prefix))
         context = json.loads(visitor.removeprefix(prefix))
-        self.assertEqual(context["event"], "New browser visitor")
+        self.assertEqual(context["event"], "visitor_added")
+        context = context["request"]
+        self.assertEqual(context["url"], "https://memo.example/api/home")
+        self.assertEqual(context["route_name"], "home")
+        self.assertEqual(context["browser"], "Chrome")
         self.assertEqual(context["client"], "browser")
         self.assertEqual((context["country"], context["language"]), ("CA", "fr"))
-        self.assertEqual(context["request_id"], "gateway-123=")
+        self.assertEqual(context["gateway_request_id"], "gateway-123=")
         self.assertTrue(warning.startswith('🟠 [prod] WARNING app: - - "GET https://memo.example/api/{unknown} -" 401 - "-" "-" '))
         self.assertIn('"reason":"sign-in required"', warning)
         for hidden in ('"country"', "Chrome", "request_id", "\n"):
@@ -130,9 +138,9 @@ class LambdaTests(unittest.TestCase):
             self.assertNotIn(hidden, visitor + warning)
 
     def test_debug_request_uses_only_a_safe_configured_origin(self):
-        self.addCleanup(configure, {})
-        configure({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing", "TELEGRAM_LOG_LEVEL": "DEBUG"})
-        with patch("memo.events.send_message") as send:
+        self.addCleanup(configure_logging, {})
+        configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing", "TELEGRAM_LOG_LEVEL": "DEBUG"})
+        with patch("notifications.send_message") as send:
             self.settings["site"]["public_url"] = "https://public.example/"
             self.request("GET", "/api/health")
             self.settings["site"]["public_url"] = "https://private@example.test/?code=private"
@@ -252,7 +260,7 @@ class LambdaTests(unittest.TestCase):
     def test_homepage_denies_blocked_viewers_before_reading_results(self):
         self.settings["edge_secret"] = "isolated-test-origin"
         self.settings["blocked"] = load_blacklist("192.0.2.44")
-        self.addCleanup(configure, {})
+        self.addCleanup(configure_logging, {})
         request = {
             "rawPath": "/api/home", "requestContext": {"http": {"method": "GET", "sourceIp": "192.0.2.1"}},
             "headers": {"x-memo-viewer-ip": "192.0.2.44", "x-memo-origin": "isolated-test-origin"},

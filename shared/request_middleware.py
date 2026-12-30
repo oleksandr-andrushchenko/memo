@@ -8,10 +8,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app_config import get_config
+from app_logging import logger
 from domain_models import Problem
 from ip_blacklist import check_client
 from memo.auth import Auth
-from memo.events import failure, finish_request, rejection
+from notifications import get_access_log, get_request_log_context
 from shared_deps import security
 from storage import get_store
 from thread_utils import to_thread
@@ -53,12 +54,18 @@ def problem_response(request, error):
         security(request, "authentication_failed")
     elif error.status == 401 and request.headers.get("Authorization"):
         security(request, "invalid_token")
-    rejection(error.status, path, request=request)
     return JSONResponse({"error": str(error)}, status_code=error.status)
 
 
 async def route_error(request, exc):
     return await to_thread(problem_response, request, Problem("Not found", 404))
+
+
+def log_response(request, status):
+    context = get_request_log_context(request, status)
+    if hasattr(request.state, "error_type"):
+        context["error_type"] = request.state.error_type
+    logger.log(*get_access_log(request, status, context=context), extra={"context": context})
 
 
 class RequestMiddleware:
@@ -83,7 +90,7 @@ class RequestMiddleware:
                     headers["Content-Security-Policy"] = LOCAL_CSP
                 if message["status"] == 429:
                     headers["Retry-After"] = "60"
-                await to_thread(finish_request, request, message["status"])
+                await to_thread(log_response, request, message["status"])
             await send(message)
 
         try:
@@ -95,7 +102,7 @@ class RequestMiddleware:
             if started:
                 raise
             # Never pass provider messages, URLs or request bodies to the ASGI server.
-            failure("Request failed", error, request=request if hasattr(request.state, "site") else None)
+            request.state.error_type = type(error).__name__
             message = ("Storage is busy. Please retry shortly" if isinstance(error, sqlite3.OperationalError)
                        else "The service is temporarily unavailable. Please retry")
             response = JSONResponse({"error": message}, status_code=503)

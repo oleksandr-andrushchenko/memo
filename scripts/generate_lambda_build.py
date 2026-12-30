@@ -22,8 +22,8 @@ def build(output=None, *, target="api"):
         files.append((source / "deps.py", "deps.py"))
     shared = ROOT / "shared"
     files.append((shared / "data.default.json", "shared/data.default.json"))
-    for name in ("api_route_metadata", "app_config", "domain_models", "dynamo_access", "ip_blacklist",
-                 "lambda_adapter", "request_middleware", "shared_deps", "storage", "thread_utils",
+    for name in ("api_route_metadata", "app_config", "app_logging", "domain_models", "dynamo_access", "ip_blacklist",
+                 "lambda_adapter", "notifications", "request_middleware", "shared_deps", "storage", "thread_utils",
                  "web", "web_route_metadata"):
         files.append((shared / f"{name}.py", f"shared/{name}.py"))
     # Only the pinned, pure Python ASGI packages belong in Lambda. The runtime supplies boto3.

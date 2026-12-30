@@ -7,10 +7,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 
 from api_route_metadata import API_URL_ROUTES
+from app_logging import logger
 from deps import request_policy, state_query, submission_for
 from domain_models import Problem, Submission, digest
 from memo.auth import GOOGLE_SECONDS, SESSION_SECONDS
-from memo.events import event, rejection, ui_event
+from memo.events import event, ui_event
+from notifications import get_request_log_context
 from request_middleware import register_request_middleware, route_error
 from shared_deps import get_cur_user, get_opt_cur_user, security, session_token, set_cookie
 from thread_utils import to_thread
@@ -212,7 +214,9 @@ def google_callback(request: Request):
         result = request.state.auth.google_finish(code, params.get("state", [None])[0], request.cookies.get("memo_oauth"))
     except Problem as error:
         security(request, "authentication_failed")
-        rejection(error.status, request.scope["path"], request=request)
+        logger.warning("Google sign-in failed", extra={"context": {
+            **get_request_log_context(request, error.status), "status": error.status,
+        }})
         response = RedirectResponse("/#auth=error", 303)
     else:
         if "signup" in result:

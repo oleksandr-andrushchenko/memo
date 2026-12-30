@@ -7,9 +7,9 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app_logging import configure_logging, logger
 from ip_blacklist import load_blacklist
 from memo.assets import brand_assets
-from memo.events import configure, failure
 from memo.presentation import normalize_site
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,8 +110,8 @@ def get_config():
     try:
         settings = runtime_settings(os.getenv("PROD_CONFIG_PREFIX", ""))
         blocked = load_blacklist(settings.get("IP_BLACKLIST", ""))
-        configure(settings, stage=config["app_stage"], project=config["site"]["project_name"])
+        configure_logging(settings, stage=config["app_stage"])
     except Exception as error:
-        failure("Runtime configuration failed", error)
+        logger.error("Runtime configuration failed", extra={"context": {"error_type": type(error).__name__}})
         raise RuntimeError("Runtime configuration unavailable") from None
     return {**config, "blocked": blocked}

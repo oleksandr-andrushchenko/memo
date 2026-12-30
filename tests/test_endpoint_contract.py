@@ -88,49 +88,54 @@ class EndpointContract:
 
     def test_internal_errors_log_only_the_error_type_not_provider_details(self):
         private = "private-provider-token private-callback-code user@example.test"
-        with patch.object(self.store, "snapshot", side_effect=RuntimeError(private)), self.assertLogs(level="ERROR") as records:
+        with patch.object(self.store, "snapshot", side_effect=RuntimeError(private)), self.assertLogs("app", level="ERROR") as records:
             response = self.request("GET", "/api/state")
         self.assertIn(response.status, (500, 503))
         self.assertNotIn(private, json.dumps(response.body))
-        self.assertIn("RuntimeError", " ".join(records.output))
+        self.assertEqual(records.records[0].context["error_type"], "RuntimeError")
         for value in private.split():
-            self.assertNotIn(value, " ".join(records.output))
+            self.assertNotIn(value, str(records.output) + str(records.records[0].context))
 
     def test_request_logs_classify_visitors_and_explain_unauthorized_requests(self):
         headers = {"User-Agent": "Windows Firefox/127.0 private", "Accept-Language": "en-US",
                    "CloudFront-Viewer-Country": "DE", "Referer": "https://example.org/private"}
-        with self.assertLogs("memo.events", "INFO") as logs:
+        with self.assertLogs("app", "INFO") as logs:
             self.expect("GET", "/api/home?q=private", headers=headers)
             self.expect("GET", "/api/private?code=private", headers={"User-Agent": "examplebot"}, status=401)
             self.expect("GET", "/api/auth/me", headers={"Authorization": "Bearer private"}, status=401)
             self.expect("POST", "/api/messages", {}, headers={"Cookie": "memo_session=private"}, status=401)
         visitor, unknown, token, session = logs.records
-        self.assertEqual(json.loads(visitor.message)["request"], {
-            "method": "GET", "route": "/api/home", "client": "browser", "browser": "Firefox",
+        self.assertEqual(visitor.context["request"], {
+            "method": "GET", "url": "https://memo.example/api/home", "route_name": "home", "client": "browser", "browser": "Firefox",
             "major": "127", "os": "Windows", "device": "desktop", "language": "en",
         })
-        self.assertIn('GET https://memo.example/api/{unknown} HTTP/1.1" 401 ', unknown.access_line)
-        self.assertEqual(unknown.alert_context, {"client": "automated", "reason": "sign-in required"})
-        self.assertEqual(token.alert_context["reason"], "invalid or expired token")
-        self.assertEqual(session.alert_context["reason"], "invalid or expired session")
+        self.assertIn('GET https://memo.example/api/{unknown} HTTP/1.1" 401 ', unknown.message)
+        self.assertEqual(unknown.context["client"], "automated")
+        self.assertEqual(unknown.context["reason"], "sign-in required")
+        self.assertEqual(token.context["reason"], "invalid or expired token")
+        self.assertEqual(session.context["reason"], "invalid or expired session")
         for record in logs.records:
-            self.assertNotIn("country", record.alert_context)
+            self.assertNotIn("country", record.context)
             for hidden in ("private", "127.0.0.1"):
-                self.assertNotIn(hidden, record.message + record.alert + record.access_line + str(record.alert_context))
+                self.assertNotIn(hidden, record.message + str(record.context))
 
     def test_access_lines_use_final_status_for_failed_visits_and_redirects(self):
-        with self.assertLogs("memo.events", "INFO") as logs:
+        with self.assertLogs("app", "DEBUG") as logs:
             with patch.object(self.store, "snapshot", side_effect=Problem("Invalid page")):
                 self.expect("GET", "/api/home", status=400)
             self.expect("GET", "/api/auth/google/callback?code=private", status=303)
-        visit, rejected, redirected = logs.records
-        self.assertIn('/api/home HTTP/1.1" 400 ', visit.access_line)
-        self.assertEqual(visit.access_line, rejected.access_line)
-        self.assertIn('/api/auth/google/callback HTTP/1.1" 303 ', redirected.access_line)
-        self.assertNotIn("private", redirected.access_line)
+        visit, rejected, failure, redirected = logs.records
+        self.assertEqual(visit.message, "New browser visitor")
+        self.assertIn('/api/home HTTP/1.1" 400 ', rejected.message)
+        self.assertEqual(failure.message, "Google sign-in failed")
+        self.assertGreaterEqual(failure.context["status"], 400)
+        self.assertIn('/api/auth/google/callback HTTP/1.1" 303 ', redirected.message)
+        self.assertEqual(redirected.levelname, "DEBUG")
+        for record in logs.records:
+            self.assertNotIn("private", record.message + str(record.context))
 
     def test_safe_event_contract_and_temporary_participation_ban(self):
-        with self.assertLogs("memo.events", "INFO") as records:
+        with self.assertLogs("app", "INFO") as records:
             login = self.login()
             headers = self.bearer(login)
             actor = login.body["user"]["id"]
@@ -144,7 +149,7 @@ class EndpointContract:
             self.expect("POST", "/api/ui-events", {"event": "proposal_opened", "item_id": item})
             for data in ({"event": []}, {"event": "chat_opened", "text": "private"}, {"event": "share_clicked", "platform": "private"}):
                 self.expect("POST", "/api/ui-events", data, status=400)
-        log = " ".join(records.output)
+        log = " ".join(records.output) + json.dumps([record.context for record in records.records])
         self.assertEqual(log.count("vote_added"), 1)
         self.assertEqual(log.count("proposal_created"), 1)
         self.assertIn("proposal_opened", log)

@@ -5,27 +5,31 @@ import logging
 import unittest
 from unittest.mock import Mock, patch
 
+from starlette.requests import Request
+
 from app_config import runtime_settings
+from app_logging import configure_logging, logger
 from ip_blacklist import load_blacklist
-from memo.events import configure, diagnostic, event, failure, logger, message_parts, rejection, ui_event
+from memo.events import event, ui_event
+from notifications import ContextFormatter, TelegramFormatter, get_access_log, get_request_log_context, message_parts
 from domain_models import Problem
 
 
 class EventTests(unittest.TestCase):
     def tearDown(self):
-        configure({})
+        configure_logging({})
 
     def test_telegram_opt_in_threshold_and_idempotent_configuration(self):
-        with patch("memo.events.urllib.request.urlopen") as send:
+        with patch("notifications.urllib.request.urlopen") as send:
             send.return_value.__enter__.return_value.read.return_value = b'{"ok":true,"result":{}}'
-            configure({})
+            configure_logging({})
             event("login")
             send.assert_not_called()
             settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id"}
             for _ in range(2):
-                configure(settings, stage="prod", project="Human–AI Memorandum")
+                configure_logging(settings, stage="prod")
             event("vote_added", {"id": "private-user", "kind": "human"}, item_id="a" * 32)
-            diagnostic("/api/state?q=secret", 200)
+            logger.debug("State request")
             send.assert_called_once()
             payload = json.loads(send.call_args.args[0].data)
             self.assertEqual(send.call_args.kwargs["timeout"], 2)
@@ -33,37 +37,67 @@ class EventTests(unittest.TestCase):
             self.assertTrue(payload["link_preview_options"]["is_disabled"])
             self.assertTrue(payload["text"].startswith("🔵 [prod] INFO app: "))
             self.assertNotIn("\n", payload["text"])
-            context = json.loads(payload["text"].split("app: ", 1)[1])
-            self.assertEqual(context["project"], "Human–AI Memorandum")
-            self.assertRegex(context["time"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-            self.assertIn("Vote added · human", payload["text"])
-            self.assertIn("a" * 32, payload["text"])
+            prefix = "🔵 [prod] INFO app: Vote added "
+            self.assertTrue(payload["text"].startswith(prefix))
+            self.assertEqual(json.loads(payload["text"].removeprefix(prefix)), {
+                "source": "backend", "event": "vote_added", "item_id": "a" * 32, "actor_kind": "human",
+            })
             self.assertNotIn("private-user", payload["text"])
-            configure({**settings, "TELEGRAM_LOG_LEVEL": "WARNING"})
+            configure_logging({**settings, "TELEGRAM_LOG_LEVEL": "WARNING"})
             event("login")
-            rejection(429, "/api/auth/login?code=private")
+            logger.warning("Rate limited", extra={"context": {"status": 429}})
             self.assertEqual(send.call_count, 2)
             warning = json.loads(send.call_args.args[0].data)["text"]
-            self.assertIn("auth/login · HTTP 429", warning)
-            self.assertNotIn("private", warning)
-            configure({**settings, "TELEGRAM_LOG_LEVEL": "off"})
+            self.assertEqual(warning, '🟠 [local] WARNING app: Rate limited {"status":429}')
+            configure_logging({**settings, "TELEGRAM_LOG_LEVEL": "off"})
             event("login")
             self.assertEqual(send.call_count, 2)
 
-    def test_diagnostics_exclude_raw_paths_provider_errors_and_stack_info(self):
+    def test_access_levels_and_safe_request_context(self):
+        request = Request({"type": "http", "path": "/api/auth/google/callback", "method": "GET",
+                           "query_string": b"code=private", "http_version": "1.1", "aws_request_id": "abcd",
+                           "headers": [(b"referer", b"https://other.example/private"), (b"cookie", b"private")]})
+        request.state.site = {"public_url": "https://memo.example"}
+        for status, expected in ((200, logging.DEBUG), (303, logging.DEBUG), (404, logging.DEBUG), (405, logging.DEBUG),
+                                 (401, logging.WARNING), (429, logging.WARNING), (503, logging.ERROR)):
+            with self.subTest(status=status):
+                level, line = get_access_log(request, status)
+                self.assertEqual(level, expected)
+                self.assertEqual(line, f'- - "GET https://memo.example/api/auth/google/callback HTTP/1.1" {status} - "-" "-"')
+                context = get_request_log_context(request, status)
+                self.assertEqual(context["aws_request_id"], "abcd")
+                self.assertNotIn("private", str(context))
+
+    def test_console_and_telegram_format_the_same_record_without_mutating_it(self):
+        record = logger.makeRecord("app", logging.INFO, "", 0, "Chat message posted", (), None,
+                                   extra={"context": {"actor_id": "private", "message_id": "private", "actor_kind": "human"}})
+        record.created = record.msecs = 0
+        record.stack_info = record.exc_text = "private stack"
+        console = ContextFormatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
+        telegram = TelegramFormatter("prod")
+        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: Chat message posted {"actor_kind":"human"}')
+        line = console.format(record)
+        self.assertTrue(line.startswith("1970-01-01 00:00:00,000 [INFO] app - Chat message posted "))
+        self.assertEqual(json.loads(line.split("posted ", 1)[1]), record.context)
+        self.assertEqual(record.context["actor_id"], "private")
+        self.assertNotIn("private stack", line)
+
+    def test_diagnostics_exclude_provider_errors_and_stack_info(self):
         settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id", "TELEGRAM_LOG_LEVEL": "debug"}
-        with patch("memo.events.send_message") as send:
-            configure(settings, project="fake-token")
-            diagnostic("/api/state?q=private", 200)
-            rejection(403, "/api/auth/google/callback?code=private")
-            rejection(404, "/private")
-            failure("API request failed", ValueError("private"))
+        with patch("notifications.send_message") as send:
+            configure_logging(settings, stage="prod")
+            self.assertEqual(next(h.level for h in logger.handlers if isinstance(h, logging.StreamHandler)), logging.INFO)
+            logger.debug("Request", extra={"context": {"gateway_request_id": "fake-token"}})
+            try:
+                raise ValueError("private")
+            except ValueError as error:
+                logger.exception("API request failed", extra={"context": {"error_type": type(error).__name__}})
             logger.error("private", stack_info=True, extra={"context": "private"})
-            self.assertEqual(send.call_count, 5)
+            self.assertEqual(send.call_count, 3)
             alerts = " ".join(call.args[-1] for call in send.call_args_list)
             self.assertIn("DEBUG", alerts)
-            self.assertIn("auth/google/callback", alerts)
             self.assertIn("ValueError", alerts)
+            self.assertIn("[REDACTED]", alerts)
             for hidden in ("fake-token", "private", "Stack (most recent"):
                 self.assertNotIn(hidden, alerts)
 
@@ -74,11 +108,11 @@ class EventTests(unittest.TestCase):
         self.assertEqual("".join(chunks), message)
         self.assertTrue(all(len(chunk.encode("utf-16-le")) <= 8000 for chunk in chunks))
         settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id"}
-        with patch("memo.events.urllib.request.urlopen") as send, contextlib.redirect_stderr(io.StringIO()) as errors:
-            configure({**settings, "TELEGRAM_LOG_LEVEL": "typo"})
+        with patch("notifications.urllib.request.urlopen") as send, contextlib.redirect_stderr(io.StringIO()) as errors:
+            configure_logging({**settings, "TELEGRAM_LOG_LEVEL": "typo"})
             event("login")
             send.assert_not_called()
-            configure(settings)
+            configure_logging(settings)
             send.return_value.__enter__.return_value.read.return_value = b'{"ok":false,"description":"private"}'
             event("login")
             send.side_effect = TimeoutError("fake-token")
@@ -123,7 +157,8 @@ class EventTests(unittest.TestCase):
                             {"event": "chat_opened", "body": "private"}):
                 with self.assertRaises(Problem):
                     ui_event(invalid, None)
-        self.assertEqual(json.loads(logs.records[0].message), {
+        self.assertEqual(logs.records[0].message, "Browser · author filter changed")
+        self.assertEqual(logs.records[0].context, {
             "source": "frontend", "event": "author_filter_changed", "kind": "human",
             "actor_id": "abc", "actor_kind": "agent",
         })
