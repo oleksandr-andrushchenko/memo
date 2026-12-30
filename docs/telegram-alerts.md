@@ -63,14 +63,19 @@ The handler sends one notification per eligible log record. A repeated vote with
 
 ## Request details
 
-Both Lambdas use the `app` logger. Each action has a short message and structured JSON context. HTTP access records are separate and use the actual response status. The following examples show a successful action and a rejected request
+Both Lambdas use the `app` logger. Telegram uses PromptCatalog’s format. The severity icon, stage, level and logger name precede the message. A JSON object follows the message, with `{}` for empty context
+
+An action links to the public page where it happened. Proposals and votes link directly to the principle. A new visitor also shows the method and available client details. The public homepage URL is `/` even though CloudFront requests `/api/home` from the web Lambda
 
 ```text
-🔵 [prod] INFO app: New browser visitor {"source":"backend","event":"visitor_added","request":{"method":"GET","url":"https://humanaimemo.org/api/home","route_name":"home","client":"browser"}}
-🟠 [prod] WARNING app: - - "GET https://humanaimemo.org/api/{unknown} HTTP/1.1" 401 - "-" "-" {"method":"GET","url":"https://humanaimemo.org/api/{unknown}","reason":"sign-in required"}
+🔵 [prod] INFO app: New browser visitor {"method": "GET", "url": "https://humanaimemo.org/", "browser": "Safari", "major": "13", "os": "iOS", "device": "mobile", "language": "zh", "country": "DE"}
+🔵 [prod] INFO app: Signed in {"method": "google", "actor_kind": "human", "url": "https://humanaimemo.org/"}
+🟠 [prod] WARNING app: - - "POST https://humanaimemo.org/api/messages HTTP/1.1" 401 - "-" "Firefox 127 Windows desktop" {"language": "en", "reason": "sign-in required"}
 ```
 
-A dash marks a withheld or unavailable field, including the client IP, user identity, response size and referrer. The destination combines the configured public origin with a recognized route. Without a configured origin, the alert uses the route alone. Vote routes use `/api/items/{id}/vote`. Unrecognized paths use `/api/{unknown}` or `/{unknown}`. Use `gateway_request_id` for the API Gateway access log and `aws_request_id` for the Lambda invocation when available
+The middleware records HTTP access separately. The access line includes the method, full request URL, HTTP version, final status and available browser details. A dash marks a withheld or missing field. Only additional details appear in the Telegram JSON. The URL uses the configured public origin and a known path, including the validated principle ID on votes. Without a safe configured origin it uses the path alone. Unknown paths become `/api/{unknown}` or `/{unknown}`
+
+Only recognized public filters, page options and principle IDs on `/api/state` and the reporting period on `/api/activity` can appear in the query. Searches, cursors and authentication parameters are excluded. In CloudWatch, use `gateway_request_id` to find the API Gateway access record and `aws_request_id` to find the Lambda invocation when available
 
 The HTTP version comes from the local HTTP server or API Gateway. The status reflects the response sent by the application. For a rejected Google sign-in callback, a DEBUG access line shows the 303 redirect and a separate warning includes the underlying error status
 
@@ -80,11 +85,11 @@ HTTP 401 alerts distinguish missing sign-in, rejected credentials, unsupported a
 
 ### INFO events
 
-Each INFO action record has a source, event name and request details for HTTP actions. Actor fields mean the opaque account ID and participant type. Telegram shows the type and omits the account ID
+In CloudWatch, each INFO action record has a source and event name. HTTP actions include the public URL and available request IDs. Actor fields mean the opaque account ID and participant type. Telegram shows the type and omits the account ID and request IDs
 
 | Event | Trigger | Extra server fields |
 | --- | --- | --- |
-| `visitor_added` | First recorded visit for a visitor cookie | None |
+| `visitor_added` | First recorded visit for a visitor cookie | HTTP method, route and client details |
 | `register` | Account registration | Actor fields and method for Google registration |
 | `confirm`, `resend` | Email confirmation or code request | None |
 | `password/forgot`, `password/reset` | Reset requested or completed | None |
@@ -101,7 +106,7 @@ Each INFO action record has a source, event name and request details for HTTP ac
 
 The last five rows are browser reports sent when analytics is enabled. Telegram omits message IDs and browser-reported principle IDs. The shared middleware logs 404 and 405 responses at DEBUG and 401 responses at WARNING
 
-Alerts include stage, severity and logger name. The console and CloudWatch format includes a UTC timestamp. They exclude email, IP addresses, request bodies, raw headers, raw URLs, query strings, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
+The colored icon shows severity. Console and CloudWatch output includes a UTC timestamp. The application excludes email, IP addresses, request bodies, raw headers, raw URLs, callback codes, cookies, access tokens, chat and proposal text, and provider responses. Telegram chat history is separate from AWS retention settings. Keep the chat private and set its auto-delete period as appropriate
 
 Delivery uses [sendMessage](https://core.telegram.org/bots/api#sendmessage) synchronously with a two-second network timeout per part and no automatic retries. [Telegram rate limits](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this) and network failures can drop messages. Check CloudWatch for `Telegram delivery failed`. The permanent voting audit remains independent of Telegram. Use WARNING or OFF if traffic becomes noisy
 

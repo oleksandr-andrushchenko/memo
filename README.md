@@ -548,9 +548,12 @@ See [participation history and security records](docs/participation-history.md) 
 
 ## Event logging and moderation
 
-Both Lambdas use the `app` logger in `shared/app_logging.py`. Action messages
-carry JSON context for CloudWatch and Telegram. New visitors and successful
-account, proposal, vote and chat actions use INFO. Retried votes log only a change. With analytics enabled, the browser submits
+Both Lambdas use the `app` logger in `shared/app_logging.py`. Lambda forwards
+structured action logs from standard output to CloudWatch. A separate handler
+sends Telegram alerts with the stage, severity, logger name, message and JSON
+context. Actions link to their public page. New visitor events also include
+the HTTP method and client details. Visits and successful account, proposal,
+vote and chat actions use INFO. Retried votes log only a change. With analytics enabled, the browser submits
 allowlisted interaction events to `POST /api/ui-events` with the normal JSON
 and origin checks. Frontend events are untrusted and rate limited. The request
 middleware logs the final status separately. Routine requests, redirects, 404
@@ -564,8 +567,8 @@ the default once both credentials are present. Both applications load Telegram
 and IP settings at startup. After updating these parameters, use the
 [reviewed stack update](docs/production-configuration.md#release-and-recovery)
 with `make deploy-infra` to refresh both functions. Delivery is synchronous and best effort. [Request details and INFO events](docs/telegram-alerts.md#request-details)
-cover the HTTP method, safe route, gateway request ID and client classifications.
-Telegram summaries omit account IDs, IP addresses, raw headers, credentials and user text
+cover public action links, full request URLs with safe parameters, status codes and client details.
+Telegram alerts omit account IDs, IP addresses, raw headers, credentials and user text
 
 `IP_BLACKLIST` accepts comma-separated IPv4 or IPv6 addresses and CIDR ranges.
 Both Lambdas check the peer and the viewer address set by CloudFront. Static S3

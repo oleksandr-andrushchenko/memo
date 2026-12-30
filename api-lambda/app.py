@@ -175,13 +175,13 @@ def signed_in(request, result, method, response):
 @route("post", "auth/login")
 def login(request: Request, data):
     result = request.state.auth.login(data)
-    return signed_in(request, result, "login", JSONResponse(result))
+    return signed_in(request, result, "email", JSONResponse(result))
 
 
 @route("post", "auth/development-login")
 def development_login(request: Request, data):
     result = request.state.auth.development_login()
-    return signed_in(request, result, "development_login", JSONResponse(result))
+    return signed_in(request, result, "development", JSONResponse(result))
 
 
 @route("post", "auth/logout")

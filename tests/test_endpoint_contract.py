@@ -105,8 +105,9 @@ class EndpointContract:
             self.expect("GET", "/api/auth/me", headers={"Authorization": "Bearer private"}, status=401)
             self.expect("POST", "/api/messages", {}, headers={"Cookie": "memo_session=private"}, status=401)
         visitor, unknown, token, session = logs.records
-        self.assertEqual(visitor.context["request"], {
-            "method": "GET", "url": "https://memo.example/api/home", "route_name": "home", "client": "browser", "browser": "Firefox",
+        self.assertEqual(visitor.context, {
+            "source": "backend", "event": "visitor_added", "method": "GET", "url": "https://memo.example/",
+            "route_name": "home", "client": "browser", "browser": "Firefox",
             "major": "127", "os": "Windows", "device": "desktop", "language": "en",
         })
         self.assertIn('GET https://memo.example/api/{unknown} HTTP/1.1" 401 ', unknown.message)
@@ -153,6 +154,11 @@ class EndpointContract:
         self.assertEqual(log.count("vote_added"), 1)
         self.assertEqual(log.count("proposal_created"), 1)
         self.assertIn("proposal_opened", log)
+        for record in records.records:
+            if record.context.get("event") in ("proposal_created", "vote_added"):
+                self.assertEqual(record.context["url"], f"https://memo.example/#item-{item}")
+                for field in ("request", "client", "method", "route_name"):
+                    self.assertNotIn(field, record.context)
         for value in ("Secret title", "private", self.credentials["email"], login.body["access_token"]):
             self.assertNotIn(value, log)
 

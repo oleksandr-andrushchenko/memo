@@ -4,7 +4,7 @@ import re
 
 from app_logging import logger
 from domain_models import Problem
-from notifications import get_log_origin, get_request_log_context
+from notifications import get_log_origin, get_request_ids, get_request_log_context
 
 FILTERS = ("all", "human", "agent")
 UI_FIELDS = {
@@ -27,14 +27,17 @@ EVENT_NAMES = {
 
 
 def event(name, actor=None, *, source="backend", request=None, **fields):
-    message = EVENT_NAMES[name] if source == "backend" else "Browser · " + name.replace("_", " ")
+    message = EVENT_NAMES[name] if source == "backend" else name.replace("_", " ").capitalize()
     context = {"source": source, "event": name, **fields}
     if actor:
         context.update(actor_id=actor["id"], actor_kind=actor["kind"])
     if request is not None:
-        context["request"] = get_request_log_context(request)
+        # Actions link to the public page. Only a first visit describes the
+        # client here. Middleware logs the actual HTTP request separately.
+        context.update(get_request_log_context(request) if name == "visitor_added" else get_request_ids(request))
+        context["url"] = get_log_origin(request) + "/"
         if source == "backend" and re.fullmatch(r"[a-f0-9]{32}", fields.get("item_id", "")):
-            context["url"] = f'{get_log_origin(request)}/#item-{fields["item_id"]}'
+            context["url"] += "#item-" + fields["item_id"]
     logger.info(message, extra={"context": context})
 
 

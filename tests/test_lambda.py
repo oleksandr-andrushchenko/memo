@@ -9,7 +9,7 @@ import app_config
 from app_config import load_config
 from ip_blacklist import load_blacklist
 from app_helpers import api, gateway_request, web
-from app_logging import configure_logging
+from app_logging import configure_logging, logger
 from memo.store import Store
 from auth_helpers import email_code
 
@@ -86,21 +86,24 @@ class LambdaTests(unittest.TestCase):
             self.request("GET", "/api/state")
             alerts = [call.args[-1] for call in send.call_args_list]
             for label in ("New browser visitor", "Account registered", "Email confirmed", "Signed in", "Principle proposed",
-                          "Vote added", "Vote withdrawn", "Chat message posted", "Browser · statistics opened", "Signed out"):
+                          "Vote added", "Vote withdrawn", "Chat message posted", "Statistics opened", "Signed out"):
                 self.assertEqual(sum(label in text for text in alerts), 1, label)
             self.assertEqual(len(alerts), 10)
             self.assertTrue(all(len(text.splitlines()) == 1 for text in alerts))
-            self.assertIn('"url":"https://memo.example/api/items"', alerts[4])
+            self.assertTrue(all(text.count("https://memo.example/") == 1 for text in alerts))
+            self.assertTrue(all(text.startswith("🔵 [local] INFO app: ") for text in alerts))
+            contexts = [json.loads(text[text.index("{"):]) for text in alerts]
+            self.assertEqual(contexts[3], {"method": "email", "actor_kind": "human", "url": "https://memo.example/"})
             for alert in alerts[4:7]:
-                self.assertIn("https://memo.example/#item-" + item["id"], alert)
-            self.assertIn('"url":"https://memo.example/api/items/{id}/vote"', alerts[5])
-            self.assertIn('"url":"https://memo.example/api/messages"', alerts[7])
-            for hidden in ("actor_id", "message_id"):
+                self.assertEqual(alert.count(item["id"]), 1)
+                self.assertEqual(json.loads(alert[alert.index("{"):])["url"], "https://memo.example/#item-" + item["id"])
+            self.assertEqual(contexts[7], {"actor_kind": "human", "url": "https://memo.example/"})
+            for hidden in ("actor_id", "message_id", "/api/", "request", '"source"', '"event"', " · "):
                 self.assertNotIn(hidden, str(alerts))
             for private in ("Private", "example.test", cookies[0]):
                 self.assertNotIn(private, str(alerts))
 
-    def test_telegram_request_metadata_uses_trusted_edge_and_gateway_id(self):
+    def test_telegram_visitor_uses_public_url_and_trusted_client_details(self):
         self.settings["edge_secret"] = "private-origin"
         self.addCleanup(configure_logging, {})
         configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"}, stage="prod")
@@ -112,26 +115,24 @@ class LambdaTests(unittest.TestCase):
                         "referer": "https://private.example/?code=private"},
             "requestContext": {"http": {"method": "GET", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
         }
-        with patch("notifications.send_message") as send:
+        with patch("notifications.send_message") as send, patch.object(logger, "handle", wraps=logger.handle) as logged:
             gateway_request(request, self.store, self.settings, homepage=True)
+            context = logged.call_args.args[0].context
+            self.assertEqual(context["event"], "visitor_added")
+            self.assertEqual(context["gateway_request_id"], "gateway-123=")
+            self.assertEqual(context["route_name"], "home")
+            self.assertEqual(context["url"], "https://memo.example/")
+            self.assertNotIn("192.0.2.", str(context))
+            self.assertNotIn("private", str(context))
             request.update(rawPath="/api/private", headers={"cloudfront-viewer-country": "CA"})
             request["requestContext"]["requestId"] = "private\nspoof"
             request["requestContext"]["http"]["protocol"] = 'HTTP/1.1"\nprivate'
             gateway_request(request, self.store, self.settings)
         visitor, warning = [call.args[-1] for call in send.call_args_list]
-        prefix = '🔵 [prod] INFO app: New browser visitor '
-        self.assertTrue(visitor.startswith(prefix))
-        context = json.loads(visitor.removeprefix(prefix))
-        self.assertEqual(context["event"], "visitor_added")
-        context = context["request"]
-        self.assertEqual(context["url"], "https://memo.example/api/home")
-        self.assertEqual(context["route_name"], "home")
-        self.assertEqual(context["browser"], "Chrome")
-        self.assertEqual(context["client"], "browser")
-        self.assertEqual((context["country"], context["language"]), ("CA", "fr"))
-        self.assertEqual(context["gateway_request_id"], "gateway-123=")
-        self.assertTrue(warning.startswith('🟠 [prod] WARNING app: - - "GET https://memo.example/api/{unknown} -" 401 - "-" "-" '))
-        self.assertIn('"reason":"sign-in required"', warning)
+        self.assertEqual(visitor, '🔵 [prod] INFO app: New browser visitor {"method": "GET", "url": "https://memo.example/", '
+                         '"browser": "Chrome", "major": "120", "os": "Android", "device": "mobile", "language": "fr", "country": "CA"}')
+        self.assertEqual(warning, '🟠 [prod] WARNING app: - - "GET https://memo.example/api/{unknown} -" 401 - "-" "-" '
+                         '{"client": "api", "reason": "sign-in required"}')
         for hidden in ('"country"', "Chrome", "request_id", "\n"):
             self.assertNotIn(hidden, warning)
         for hidden in ("private", "192.0.2.", "code="):
@@ -146,9 +147,29 @@ class LambdaTests(unittest.TestCase):
             self.settings["site"]["public_url"] = "https://private@example.test/?code=private"
             self.request("GET", "/api/health", headers={"host": "private.example"})
         first, second = [call.args[-1] for call in send.call_args_list]
-        self.assertIn('⚪ [local] DEBUG app: - - "GET https://public.example/api/health -" 200 ', first)
-        self.assertIn('"GET /api/health -" 200 ', second)
+        self.assertEqual(first, '⚪ [local] DEBUG app: - - "GET https://public.example/api/health -" 200 - "-" "-" {"client": "api"}')
+        self.assertEqual(second, '⚪ [local] DEBUG app: - - "GET https://memo.example/api/health -" 200 - "-" "-" {"client": "api"}')
         self.assertNotIn("private", second)
+
+    def test_access_alerts_include_the_request_once_and_preserve_safe_error_details(self):
+        self.addCleanup(configure_logging, {})
+        configure_logging({"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing"}, stage="prod")
+        headers = {"user-agent": "Windows Firefox/127.0 private", "accept-language": "en-US"}
+        with patch("notifications.send_message") as send:
+            self.request("POST", "/api/messages", {}, headers=headers)
+            with patch.object(self.store, "snapshot", side_effect=RuntimeError("private")):
+                self.request("GET", "/api/state", headers=headers)
+            response = gateway_request({"rawPath": "/api/auth/google/callback", "headers": headers,
+                                        "rawQueryString": "code=private&state=private"}, self.store, self.settings)
+            self.assertEqual(response["statusCode"], 303)
+        warning, error, callback = [call.args[-1] for call in send.call_args_list]
+        self.assertEqual(warning, '🟠 [prod] WARNING app: - - "POST https://memo.example/api/messages -" 401 - "-" '
+                         '"Firefox 127 Windows desktop" {"language": "en", "reason": "sign-in required"}')
+        self.assertEqual(error, '🔴 [prod] ERROR app: - - "GET https://memo.example/api/state -" 503 - "-" '
+                         '"Firefox 127 Windows desktop" {"language": "en", "error_type": "RuntimeError"}')
+        self.assertEqual(callback, '🟠 [prod] WARNING app: Google sign-in failed {"method": "GET", '
+                         '"url": "https://memo.example/api/auth/google/callback", "browser": "Firefox", "major": "127", '
+                         '"os": "Windows", "device": "desktop", "language": "en", "status": 400}')
 
     def test_optional_usage_only_counts_explicitly_enabled_requests(self):
         from datetime import datetime, timezone

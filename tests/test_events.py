@@ -35,23 +35,32 @@ class EventTests(unittest.TestCase):
             self.assertEqual(send.call_args.kwargs["timeout"], 2)
             self.assertEqual(payload["chat_id"], "fake-id")
             self.assertTrue(payload["link_preview_options"]["is_disabled"])
-            self.assertTrue(payload["text"].startswith("🔵 [prod] INFO app: "))
-            self.assertNotIn("\n", payload["text"])
-            prefix = "🔵 [prod] INFO app: Vote added "
-            self.assertTrue(payload["text"].startswith(prefix))
-            self.assertEqual(json.loads(payload["text"].removeprefix(prefix)), {
-                "source": "backend", "event": "vote_added", "item_id": "a" * 32, "actor_kind": "human",
-            })
-            self.assertNotIn("private-user", payload["text"])
+            self.assertEqual(payload["text"], '🔵 [prod] INFO app: Vote added {"actor_kind": "human"}')
             configure_logging({**settings, "TELEGRAM_LOG_LEVEL": "WARNING"})
             event("login")
             logger.warning("Rate limited", extra={"context": {"status": 429}})
             self.assertEqual(send.call_count, 2)
             warning = json.loads(send.call_args.args[0].data)["text"]
-            self.assertEqual(warning, '🟠 [local] WARNING app: Rate limited {"status":429}')
+            self.assertEqual(warning, '🟠 [local] WARNING app: Rate limited {"status": 429}')
             configure_logging({**settings, "TELEGRAM_LOG_LEVEL": "off"})
             event("login")
             self.assertEqual(send.call_count, 2)
+
+    def test_telegram_payload_has_promptcatalog_prefix_message_and_json_context(self):
+        settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id", "TELEGRAM_LOG_LEVEL": "DEBUG"}
+        with patch("notifications.urllib.request.urlopen") as send:
+            send.return_value.__enter__.return_value.read.return_value = b'{"ok":true,"result":{}}'
+            configure_logging(settings, stage="prod")
+            for level, icon in (("DEBUG", "⚪"), ("INFO", "🔵"), ("WARNING", "🟠"), ("ERROR", "🔴"), ("CRITICAL", "🔴")):
+                with self.subTest(level=level):
+                    logger.log(getattr(logging, level), "Test %s", "event", extra={"context": {"label": "Привіт", "count": 2},
+                                                                                 "ignored": "private"})
+                    payload = json.loads(send.call_args.args[0].data)
+                    self.assertEqual(payload["text"], f'{icon} [prod] {level} app: Test event {{"label": "Привіт", "count": 2}}')
+                    self.assertNotIn("parse_mode", payload)
+            logger.warning("No details")
+            self.assertEqual(json.loads(send.call_args.args[0].data)["text"], "🟠 [prod] WARNING app: No details {}")
+            self.assertEqual(send.call_count, 6)
 
     def test_access_levels_and_safe_request_context(self):
         request = Request({"type": "http", "path": "/api/auth/google/callback", "method": "GET",
@@ -70,24 +79,67 @@ class EventTests(unittest.TestCase):
 
     def test_console_and_telegram_format_the_same_record_without_mutating_it(self):
         record = logger.makeRecord("app", logging.INFO, "", 0, "Chat message posted", (), None,
-                                   extra={"context": {"actor_id": "private", "message_id": "private", "actor_kind": "human"}})
+                                   extra={"context": {"event": "chat_posted", "source": "backend", "actor_id": "private",
+                                                      "message_id": "private", "actor_kind": "human"}})
         record.created = record.msecs = 0
         record.stack_info = record.exc_text = "private stack"
         console = ContextFormatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s")
         telegram = TelegramFormatter("prod")
-        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: Chat message posted {"actor_kind":"human"}')
+        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: Chat message posted {"actor_kind": "human"}')
         line = console.format(record)
         self.assertTrue(line.startswith("1970-01-01 00:00:00,000 [INFO] app - Chat message posted "))
         self.assertEqual(json.loads(line.split("posted ", 1)[1]), record.context)
         self.assertEqual(record.context["actor_id"], "private")
         self.assertNotIn("private stack", line)
 
+    def test_access_urls_keep_public_values_and_exclude_untrusted_input(self):
+        vote = "/api/items/" + "a" * 32 + "/vote"
+        for path, query, expected in (
+            (vote, b"code=private", vote),
+            ("/api/items/private/vote", b"", "/api/{unknown}"),
+            ("/api/activity", b"period=week&token=private", "/api/activity?period=week"),
+            ("/api/state", b"view=newest&q=private&cursor=private&limit=10&chat=0", "/api/state?view=newest&limit=10&chat=0"),
+            ("/api/state", b"view=private&offset=1%0Aprivate&item=private", "/api/state"),
+            ("/api/auth/google/callback", b"period=day&state=private&code=private", "/api/auth/google/callback"),
+        ):
+            with self.subTest(path=path):
+                request = Request({"type": "http", "path": path, "method": "GET", "query_string": query,
+                                   "http_version": "1.1", "headers": [(b"host", b"private.example")]})
+                request.state.site = {"public_url": "https://memo.example/"}
+                self.assertEqual(get_request_log_context(request)["url"], "https://memo.example" + expected)
+                self.assertNotIn("private", get_access_log(request, 200)[1])
+
+    def test_visitor_context_leaves_request_ids_in_cloudwatch(self):
+        context = {"event": "visitor_added", "source": "backend", "url": "https://memo.example/", "method": "GET",
+                   "route_name": "home", "client": "browser", "browser": "Safari", "major": "13", "os": "iOS",
+                   "device": "mobile", "language": "zh", "country": "DE", "gateway_request_id": "gateway", "aws_request_id": "lambda"}
+        record = logger.makeRecord("app", logging.INFO, "", 0, "New browser visitor", (), None,
+                                   extra={"context": context})
+        telegram = TelegramFormatter("prod")
+        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: New browser visitor {"url": "https://memo.example/", '
+                         '"method": "GET", "browser": "Safari", "major": "13", "os": "iOS", "device": "mobile", '
+                         '"language": "zh", "country": "DE"}')
+        line = ContextFormatter("%(message)s").format(record)
+        self.assertEqual(json.loads(line.removeprefix("New browser visitor ")), context)
+        record.context = {"event": "visitor_added"}
+        self.assertEqual(telegram.format(record), "🔵 [prod] INFO app: New browser visitor {}")
+        record.context["client"] = "automated"
+        self.assertEqual(telegram.format(record), '🔵 [prod] INFO app: New browser visitor {"client": "automated"}')
+
+    def test_browser_alerts_keep_choices_and_omit_submitted_ids(self):
+        with self.assertLogs(logger, logging.INFO) as logs:
+            ui_event({"event": "share_clicked", "platform": "telegram"}, None)
+            ui_event({"event": "proposal_opened", "item_id": "a" * 32}, None)
+        telegram = TelegramFormatter("prod")
+        self.assertEqual(telegram.format(logs.records[0]), '🔵 [prod] INFO app: Share clicked {"platform": "telegram"}')
+        self.assertEqual(telegram.format(logs.records[1]), "🔵 [prod] INFO app: Proposal opened {}")
+
     def test_diagnostics_exclude_provider_errors_and_stack_info(self):
         settings = {"TELEGRAM_BOT_TOKEN": "fake-token", "TELEGRAM_CHAT_ID": "fake-id", "TELEGRAM_LOG_LEVEL": "debug"}
         with patch("notifications.send_message") as send:
             configure_logging(settings, stage="prod")
             self.assertEqual(next(h.level for h in logger.handlers if isinstance(h, logging.StreamHandler)), logging.INFO)
-            logger.debug("Request", extra={"context": {"gateway_request_id": "fake-token"}})
+            logger.debug("Request %s", "fake-token", extra={"context": {"gateway_request_id": "private"}})
             try:
                 raise ValueError("private")
             except ValueError as error:
@@ -157,7 +209,7 @@ class EventTests(unittest.TestCase):
                             {"event": "chat_opened", "body": "private"}):
                 with self.assertRaises(Problem):
                     ui_event(invalid, None)
-        self.assertEqual(logs.records[0].message, "Browser · author filter changed")
+        self.assertEqual(logs.records[0].message, "Author filter changed")
         self.assertEqual(logs.records[0].context, {
             "source": "frontend", "event": "author_filter_changed", "kind": "human",
             "actor_id": "abc", "actor_kind": "agent",

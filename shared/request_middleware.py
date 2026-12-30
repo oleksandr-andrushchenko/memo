@@ -65,7 +65,7 @@ def log_response(request, status):
     context = get_request_log_context(request, status)
     if hasattr(request.state, "error_type"):
         context["error_type"] = request.state.error_type
-    logger.log(*get_access_log(request, status, context=context), extra={"context": context})
+    logger.log(*get_access_log(request, status, context=context), extra={"context": context, "http_status": status})
 
 
 class RequestMiddleware:

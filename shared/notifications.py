@@ -7,30 +7,51 @@ import re
 import sys
 import time
 import urllib.request
+from urllib.parse import urlencode
 
 from api_route_metadata import API_URL_ROUTES
 from web_route_metadata import WEB_URL_ROUTES
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "OFF")
 ROUTES = {"/", "/index.html", *WEB_URL_ROUTES.values(), *API_URL_ROUTES.values()} - {API_URL_ROUTES["vote"]}
+PUBLIC_PARAMS = {
+    API_URL_ROUTES["activity"]: {"period": "day|week|month"},
+    API_URL_ROUTES["state"]: {
+        "view": "top|newest|common|all", "ranking": "human|agent|all", "author_kind": "human|agent|all",
+        "chat": "[01]", "limit": "[0-9]{1,4}", "offset": "[0-9]{1,7}", "item": "[a-f0-9]{32}",
+    },
+}
 
 
 def _access_log_url(request):
-    # Use only configured origins and known route templates. Searches, OAuth
-    # codes, arbitrary path segments and the incoming Host stay out of logs.
+    # Rebuild the URL from trusted settings and public route values. Never
+    # copy the incoming Host, raw query, cursors, searches or callback codes.
     path = request.scope["path"]
-    if re.fullmatch(r"/api/items/[a-f0-9]{32}/vote", path):
-        path = "/api/items/{id}/vote"
-    elif path not in ROUTES:
+    if path not in ROUTES and not re.fullmatch(r"/api/items/[a-f0-9]{32}/vote", path):
         path = "/api/{unknown}" if path.startswith("/api/") else "/{unknown}"
+    if path in PUBLIC_PARAMS and request.scope.get("query_string"):
+        allowed = PUBLIC_PARAMS[path]
+        query = urlencode([(key, value) for key, value in request.query_params.items()
+                           if key in allowed and re.fullmatch(allowed[key], value)])
+        if query:
+            path += "?" + query
     return get_log_origin(request) + path
 
 
 def get_log_origin(request):
-    origin = request.state.site.get("public_url") or request.state.settings["allowed_origin"]
-    if not re.fullmatch(r"https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/?", origin):
-        return ""
-    return origin.rstrip("/")
+    for origin in (request.state.site.get("public_url"), getattr(request.state, "settings", {}).get("allowed_origin")):
+        if origin and re.fullmatch(r"https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/?", origin):
+            return origin.rstrip("/")
+    return ""
+
+
+def get_request_ids(request):
+    ids = {}
+    for field in ("gateway_request_id", "aws_request_id"):
+        value = request.scope.get(field)
+        if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_+=/-]{1,80}", value):
+            ids[field] = value
+    return ids
 
 
 def get_request_log_context(request, status=None):
@@ -44,10 +65,7 @@ def get_request_log_context(request, status=None):
     for key in ("client", "browser", "major", "os", "device", "language", "country"):
         if client.get(key) and client[key] not in ("Other", "unknown"):
             context[key] = client[key]
-    for field in ("gateway_request_id", "aws_request_id"):
-        value = request.scope.get(field)
-        if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_+=/-]{1,80}", value):
-            context[field] = value
+    context.update(get_request_ids(request))
     if status == 401:
         authorization = request.headers.get("Authorization", "")
         if method == "POST" and request.scope["path"] == API_URL_ROUTES["auth/login"]:
@@ -90,25 +108,33 @@ class ContextFormatter(logging.Formatter):
         context = getattr(record, "context", {})
         if not isinstance(context, dict):
             record.msg, record.args, context = "Application log", (), {}
-        text = super().format(record)
-        if context:
-            text += " " + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
-        return text
+        return super().format(record) + self.format_context(record, context)
+
+    def format_context(self, record, context):
+        return " " + json.dumps(context, ensure_ascii=False, separators=(",", ":")) if context else ""
 
 
 class TelegramFormatter(ContextFormatter):
+    """Match PromptCatalog's event message followed by a JSON object."""
+
     def __init__(self, stage):
         super().__init__("%(levelname)s %(name)s: %(message)s")
         self.stage = stage
 
+    def format_context(self, record, context):
+        # Keep identifiers in CloudWatch. The event title and public URL
+        # already identify the action and its destination.
+        omit = {"source", "event", "route_name", "actor_id", "message_id", "item_id",
+                "gateway_request_id", "aws_request_id", "ip"}
+        if context.get("client") == "browser" and context.get("browser"):
+            omit.add("client")
+        if hasattr(record, "http_status"):
+            # The HTTP access line already includes these fields.
+            omit.update(("method", "url", "browser", "major", "os", "device"))
+        fields = {key: value for key, value in context.items() if key not in omit}
+        return " " + json.dumps(fields, ensure_ascii=False)
+
     def format(self, record):
-        record = copy.copy(record)
-        context = getattr(record, "context", {})
-        if isinstance(context, dict):
-            private = {"actor_id", "message_id"}
-            if context.get("source") == "frontend":
-                private.add("item_id")
-            record.context = {k: v for k, v in context.items() if k not in private}
         if record.levelno >= logging.ERROR:
             bullet = "🔴"
         elif record.levelno >= logging.WARNING:
