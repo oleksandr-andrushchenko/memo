@@ -14,8 +14,8 @@
 
 ## Layout
 
-- `shared/memo/` contains storage, authentication, presentation, and the common HTTP handler
-- `web-lambda/` serves the homepage and owns its template. `api-lambda/` handles other API requests. Both use `shared/memo/lambda_adapter.py` for API Gateway. `static/` holds browser code and styles
+- Each Lambda has a thin `handler.py` and its own Starlette application and controllers in `app.py`. `web-lambda/` owns the homepage and template. `api-lambda/` handles other API requests. `static/` holds browser code and styles
+- `shared/` contains the API Gateway adapter, routing, middleware, startup settings and database access. `shared/memo/` contains Memo's storage operations, authentication, events and presentation
 - `scripts/` contains builds, local databases, worktree setup, and production tooling. `tests/` contains native, browser, and isolated-service tests; supporting notes live in `docs/`
 - Treat `.agents/`, `.codex/`, `.aws/`, and `.git/` as environment metadata
 

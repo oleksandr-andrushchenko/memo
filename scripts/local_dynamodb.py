@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 import boto3
 from botocore.exceptions import EndpointConnectionError
 
-from app_config import config, create_store
+from app_config import config
+from storage import create_store
 from memo.cli import seed
 from utils import get_dynamodb_schema
 

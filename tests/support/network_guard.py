@@ -9,7 +9,7 @@ import sys
 VIOLATIONS = []
 
 
-LOCAL_SERVICES = {'api-lambda': 5000, 'web-lambda': 5000, 'dynamodb': 8000}
+LOCAL_SERVICES = {'gateway': 5000, 'api-lambda': 5000, 'web-lambda': 5000, 'dynamodb': 8000}
 
 
 class UnmockedExternalService(RuntimeError):

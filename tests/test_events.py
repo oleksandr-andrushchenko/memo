@@ -5,8 +5,10 @@ import logging
 import unittest
 from unittest.mock import Mock, patch
 
-from memo.events import configure, diagnostic, event, failure, logger, message_parts, rejection, runtime_settings, ui_event
-from memo.store import Problem
+from app_config import runtime_settings
+from ip_blacklist import load_blacklist
+from memo.events import configure, diagnostic, event, failure, logger, message_parts, rejection, ui_event
+from domain_models import Problem
 
 
 class EventTests(unittest.TestCase):
@@ -102,7 +104,7 @@ class EventTests(unittest.TestCase):
         with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "ignored"}):
             settings = runtime_settings("/test/", client)
         self.assertEqual(settings, {"IP_BLACKLIST": "192.0.2.0/24"})
-        self.assertEqual(str(configure(settings)[0]), "192.0.2.0/24")
+        self.assertEqual(str(load_blacklist(settings["IP_BLACKLIST"])[0]), "192.0.2.0/24")
 
     def test_runtime_placeholders_keep_integrations_disabled(self):
         client = Mock()

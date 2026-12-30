@@ -5,10 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from memo import lambda_adapter as handler
+import app_config
 from app_config import load_config
-from memo.lambda_adapter import handle_event
-from memo.events import configure, event
+from ip_blacklist import load_blacklist
+from app_helpers import api, gateway_request, web
+from memo.events import configure
 from memo.store import Store
 from auth_helpers import email_code
 
@@ -35,31 +36,38 @@ class LambdaTests(unittest.TestCase):
             "body": base64.b64encode(raw.encode()).decode() if encoded else raw,
             "isBase64Encoded": encoded, "cookies": cookies or [],
         }
-        response = handle_event(event, self.store, self.settings, web=path == "/api/home")
+        response = gateway_request(event, self.store, self.settings, homepage=path == "/api/home")
         return response, None if path == "/api/home" else json.loads(response["body"])
 
-    def test_warm_refresh_retains_ip_rules_and_stops_alerts_on_failure(self):
-        settings = {"TELEGRAM_BOT_TOKEN": "fake", "TELEGRAM_CHAT_ID": "testing", "IP_BLACKLIST": "192.0.2.1"}
+    def test_private_settings_load_once_when_applications_start(self):
+        from lambda_adapter import make_handler
+        from request_middleware import register_request_middleware
+        from web import Application
+
         self.addCleanup(configure, {})
-        with patch.object(handler, "config", self.settings), patch.object(handler, "_store", None), \
-                patch.object(handler, "_refresh_at", 0), patch.object(handler, "create_store", return_value=self.store), \
-                patch.object(handler, "runtime_settings", side_effect=[settings, TimeoutError("secret"), settings]) as read, \
-                patch.object(handler, "handle_event", return_value={}), patch("memo.events.send_message") as send:
-            handler.invoke({}, web=False)
-            event("login")
-            handler.invoke({}, web=False)
+        self.addCleanup(app_config.get_config.cache_clear)
+        app_config.get_config.cache_clear()
+        with patch("app_config.runtime_settings", return_value={"IP_BLACKLIST": "192.0.2.1"}) as read:
+            app = Application()
+            register_request_middleware(app)
+            app.get("/probe", name="probe")(lambda request: {"ok": True})
+            handler = make_handler(app)
             read.assert_called_once()
-            handler._refresh_at = 0
-            with self.assertLogs(level="ERROR") as logged:
-                handler.invoke({}, web=False)
-            self.assertNotIn("secret", str(logged.output))
-            event("login")
-            send.assert_called_once()
-            self.assertEqual(str(handler.config["blocked"][0]), "192.0.2.1/32")
-            handler._refresh_at = 0
-            handler.invoke({}, web=False)
-            event("login")
-            self.assertEqual(send.call_count, 2)
+            with patch("request_middleware.get_store", return_value=self.store):
+                for peer, expected in (("192.0.2.1", 403), ("192.0.2.2", 200), ("192.0.2.1", 403)):
+                    event = {"rawPath": "/probe", "requestContext": {"http": {"sourceIp": peer}}}
+                    self.assertEqual(handler(event, None)["statusCode"], expected)
+            read.assert_called_once()
+
+    def test_startup_failure_does_not_cache_an_unprotected_configuration(self):
+        self.addCleanup(app_config.get_config.cache_clear)
+        app_config.get_config.cache_clear()
+        with patch("app_config.runtime_settings", side_effect=[TimeoutError("secret"), {}]) as read:
+            with self.assertLogs(level="ERROR") as logs, self.assertRaisesRegex(RuntimeError, "configuration unavailable"):
+                app_config.get_config()
+            self.assertNotIn("secret", str(logs.output))
+            self.assertEqual(app_config.get_config()["blocked"], ())
+            self.assertEqual(read.call_count, 2)
 
     def test_alerts_cover_new_visitors_auth_and_only_changed_votes(self):
         self.addCleanup(configure, {})
@@ -101,11 +109,11 @@ class LambdaTests(unittest.TestCase):
             "requestContext": {"http": {"method": "GET", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.6"}, "requestId": "gateway-123="},
         }
         with patch("memo.events.send_message") as send:
-            handle_event(request, self.store, self.settings, web=True)
+            gateway_request(request, self.store, self.settings, homepage=True)
             request.update(rawPath="/api/private", headers={"cloudfront-viewer-country": "CA"})
             request["requestContext"]["requestId"] = "private\nspoof"
             request["requestContext"]["http"]["protocol"] = 'HTTP/1.1"\nprivate'
-            handle_event(request, self.store, self.settings)
+            gateway_request(request, self.store, self.settings)
         visitor, warning = [call.args[-1] for call in send.call_args_list]
         prefix = '🔵 [prod] INFO app: - - "GET https://memo.example/api/home HTTP/1.1" 200 - "-" "Chrome 120 Android mobile" '
         self.assertTrue(visitor.startswith(prefix))
@@ -197,7 +205,7 @@ class LambdaTests(unittest.TestCase):
             "cookies": [login["cookies"][0].split(";")[0]],
         }
         with patch.object(self.store, "snapshot", wraps=self.store.snapshot) as read:
-            first = handle_event(event, self.store, self.settings, web=True)
+            first = gateway_request(event, self.store, self.settings, homepage=True)
         self.assertFalse(read.call_args.kwargs["include_chat"])
         self.assertNotIn("<article", first["body"])
         visitor = first["cookies"][0]
@@ -209,7 +217,7 @@ class LambdaTests(unittest.TestCase):
         item = self.store.create_item(actor["id"], "Human dignity & AI", "Protect human dignity")
         self.store.vote(actor["id"], item, True)
         self.store.message(actor["id"], "Chat stays out of the HTML")
-        response = handle_event(event, self.store, self.settings, web=True)
+        response = gateway_request(event, self.store, self.settings, homepage=True)
         self.assertEqual(response["statusCode"], 200)
         self.assertEqual(response["headers"]["Content-Type"], "text/html; charset=utf-8")
         self.assertEqual(response["headers"]["Cache-Control"], "no-store")
@@ -231,11 +239,11 @@ class LambdaTests(unittest.TestCase):
         self.assertIn('aria-pressed="true"', markup)
         event["cookies"] = []
         event["requestContext"]["http"]["method"] = "HEAD"
-        head = handle_event(event, self.store, self.settings, web=True)
+        head = gateway_request(event, self.store, self.settings, homepage=True)
         self.assertEqual((head["body"], head["cookies"]), ("", []))
         self.assertEqual(self.store.snapshot()["visitors"], 1)
         event["requestContext"]["http"]["method"] = "GET"
-        other = handle_event(event, self.store, self.settings, web=True)
+        other = gateway_request(event, self.store, self.settings, homepage=True)
         anonymous = json.loads(other["body"].split('id="initial-state">')[1].split("</script>")[0])
         self.assertIsNone(anonymous["actor"])
         self.assertEqual(anonymous["items"][0]["supported"], 0)
@@ -243,25 +251,42 @@ class LambdaTests(unittest.TestCase):
 
     def test_homepage_denies_blocked_viewers_before_reading_results(self):
         self.settings["edge_secret"] = "isolated-test-origin"
-        self.settings["blocked"] = configure({"IP_BLACKLIST": "192.0.2.44"})
+        self.settings["blocked"] = load_blacklist("192.0.2.44")
         self.addCleanup(configure, {})
         request = {
             "rawPath": "/api/home", "requestContext": {"http": {"method": "GET", "sourceIp": "192.0.2.1"}},
             "headers": {"x-memo-viewer-ip": "192.0.2.44", "x-memo-origin": "isolated-test-origin"},
         }
         with patch.object(self.store, "snapshot") as read, patch.object(self.store, "record_security") as audit:
-            response = handle_event(request, self.store, self.settings, web=True)
+            response = gateway_request(request, self.store, self.settings, homepage=True)
         self.assertEqual(response["statusCode"], 403)
         read.assert_not_called()
         self.assertEqual(audit.call_args.args[0]["action"], "access_denied")
+
+    def test_application_routes_match_their_own_metadata(self):
+        from api_route_metadata import API_URL_ROUTES
+        from web_route_metadata import WEB_URL_ROUTES
+
+        for module, paths in ((web, WEB_URL_ROUTES), (api, API_URL_ROUTES)):
+            self.assertEqual(len(module.app.routes), len(paths))
+            self.assertEqual({route.name: route.path for route in module.app.routes}, paths)
+        self.assertFalse(set(WEB_URL_ROUTES.values()) & set(API_URL_ROUTES.values()))
+
+    def test_head_cannot_consume_oauth_state(self):
+        with patch("memo.auth.Auth.google_finish") as exchange:
+            result = gateway_request({"rawPath": "/api/auth/google/callback",
+                                      "requestContext": {"http": {"method": "HEAD"}}}, self.store, self.settings)
+        self.assertEqual(result["statusCode"], 404)
+        self.assertEqual(result["cookies"], [])
+        exchange.assert_not_called()
 
     def test_lambda_boundaries_reject_misrouted_requests(self):
         for web, method, path in ((True, "GET", "/api/state"), (True, "POST", "/api/items"),
                                   (True, "GET", "/styles.css"), (True, "POST", "/api/home"),
                                   (False, "GET", "/api/home"), (False, "HEAD", "/api/home")):
-            with self.subTest(web=web, method=method, path=path):
+            with self.subTest(homepage=web, method=method, path=path):
                 request = {"rawPath": path, "requestContext": {"http": {"method": method}}}
-                response = handle_event(request, self.store, self.settings, web=web)
+                response = gateway_request(request, self.store, self.settings, homepage=web)
                 self.assertEqual(response["statusCode"], 404)
 
     def test_configured_origin_and_api_only_routes(self):

@@ -3,10 +3,13 @@
 import json
 import os
 from datetime import date
+from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ip_blacklist import load_blacklist
 from memo.assets import brand_assets
+from memo.events import configure, failure
 from memo.presentation import normalize_site
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,19 +81,37 @@ def load_config(environ=None, site_file=None):
     }
 
 
-def create_store(settings=None):
-    settings = settings or load_config()
-    if settings["storage_backend"] == "sqlite":
-        from memo.store import Store
-        return Store(settings["memo_db"])
-    if settings["storage_backend"] == "dynamodb":
-        if settings.get("app_stage") == "prod" and (not settings.get("security_table") or not settings.get("audit_table")
-                                                     or len({settings["security_table"], settings["audit_table"], settings["dynamodb_table"]}) != 3):
-            raise ValueError("Production requires separate application, audit and security tables")
-        from memo.dynamo_store import DynamoStore
-        return DynamoStore(settings["dynamodb_table"], settings["dynamodb_endpoint"], settings["aws_region"],
-                           audit_table=settings.get("audit_table"), security_table=settings.get("security_table"))
-    raise ValueError("STORAGE_BACKEND must be sqlite or dynamodb")
-
-
 config = load_config()
+
+
+def runtime_settings(prefix="", client=None):
+    keys = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IP_BLACKLIST", "TELEGRAM_LOG_LEVEL"}
+    if not prefix:
+        return {key: os.getenv(key, "") for key in keys}
+    if client is None:
+        import boto3
+        client = boto3.client("ssm")
+    names = {prefix + key: key for key in keys}
+    result = client.get_parameters(Names=sorted(names), WithDecryption=True)
+    settings = {}
+    for row in result["Parameters"]:
+        key = names[row["Name"]]
+        if row["Type"] != ("String" if key == "TELEGRAM_LOG_LEVEL" else "SecureString") or key in settings:
+            raise ValueError("Invalid runtime parameter")
+        settings[key] = row["Value"]
+    if set(result["InvalidParameters"]) != {prefix + key for key in keys - settings.keys()}:
+        raise ValueError("Incomplete runtime configuration")
+    return {key: value for key, value in settings.items() if value != "REPLACE_ME"}
+
+
+@cache
+def get_config():
+    """Resolve the application's private settings at startup, outside request handling."""
+    try:
+        settings = runtime_settings(os.getenv("PROD_CONFIG_PREFIX", ""))
+        blocked = load_blacklist(settings.get("IP_BLACKLIST", ""))
+        configure(settings, stage=config["app_stage"], project=config["site"]["project_name"])
+    except Exception as error:
+        failure("Runtime configuration failed", error)
+        raise RuntimeError("Runtime configuration unavailable") from None
+    return {**config, "blocked": blocked}

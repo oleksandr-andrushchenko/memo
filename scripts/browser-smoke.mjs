@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const python = process.env.PYTHON || "python3";
-const environment = { ...process.env, TELEGRAM_BOT_TOKEN: "", TELEGRAM_CHAT_ID: "", IP_BLACKLIST: "", PYTHONPATH: resolve(root, "shared"), STORAGE_BACKEND: "sqlite", AUTH_PROVIDER: "local", GOOGLE_SIGN_IN_ENABLED: "false", APP_STAGE: "local", ALLOWED_ORIGIN: "", ALLOWED_HOSTS: "" };
+const environment = { ...process.env, PROD_CONFIG_PREFIX: "", TELEGRAM_BOT_TOKEN: "", TELEGRAM_CHAT_ID: "", IP_BLACKLIST: "", PYTHONPATH: [root, resolve(root, "shared"), resolve(root, "api-lambda"), resolve(root, "scripts")].join(":"), STORAGE_BACKEND: "sqlite", AUTH_PROVIDER: "local", GOOGLE_SIGN_IN_ENABLED: "false", APP_STAGE: "local", ALLOWED_ORIGIN: "", ALLOWED_HOSTS: "" };
 const scratch = await mkdtemp(join(tmpdir(), "memo-browser-"));
 const db = join(scratch, "test.sqlite3");
 environment.EMAIL_FILES_DIR = join(scratch, "emails");
@@ -130,7 +130,7 @@ try {
   execFileSync(python, ["-m", "memo.cli", "--db", db, "seed"], { cwd: root, env: environment });
   const serverScript = `
 from app_config import config
-from memo.server import main
+from local_server import main
 
 config["site"]["brand_icon"] = "document"
 config["site"]["contact_socials"] = [
@@ -732,7 +732,7 @@ from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 from app_config import config
 from memo.auth import Auth
-from memo.server import main
+from local_server import main
 
 config.update(auth_provider="cognito", google_enabled=True, cognito_client_id="client",
               cognito_user_pool_id="pool", cognito_domain="https://auth.example.test",

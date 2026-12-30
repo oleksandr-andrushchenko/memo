@@ -1,0 +1,25 @@
+"""Public API paths shared by the controllers and the log allowlist."""
+
+API_URL_ROUTES = {
+    "health": "/api/health",
+    "state": "/api/state",
+    "activity": "/api/activity",
+    "ui-events": "/api/ui-events",
+    "profile": "/api/profile",
+    "items": "/api/items",
+    "vote": "/api/items/{item_id}/vote",
+    "messages": "/api/messages",
+    "submission": "/api/submission",
+    "auth/me": "/api/auth/me",
+    "auth/register": "/api/auth/register",
+    "auth/confirm": "/api/auth/confirm",
+    "auth/resend": "/api/auth/resend",
+    "auth/password/forgot": "/api/auth/password/forgot",
+    "auth/password/reset": "/api/auth/password/reset",
+    "auth/login": "/api/auth/login",
+    "auth/development-login": "/api/auth/development-login",
+    "auth/logout": "/api/auth/logout",
+    "auth/google/start": "/api/auth/google/start",
+    "auth/google/callback": "/api/auth/google/callback",
+    "auth/google/register": "/api/auth/google/register",
+}

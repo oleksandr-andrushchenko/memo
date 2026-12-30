@@ -13,7 +13,7 @@ def validate():
         print(f"Parsed {filename}")
     template = templates["cf.yml"]
     required = {"Project", "DeploymentName", "Owner", "Stage", "Env", "DomainName", "HostedZoneId", "CertificateArn",
-                "CodeBucketName", "ApiFuncS3Key", "WebFuncS3Key", "ParameterPrefix", "GoogleCredentialsSecretArn",
+                "CodeBucketName", "ApiFuncS3Key", "WebFuncS3Key", "ParameterPrefix", "RuntimeConfigVersion", "GoogleCredentialsSecretArn",
                 "SESSourceArn", "SESFromEmail"}
     for filename in ("cf.yml", "cf-cert.yml"):
         if not {"RedirectDomainName", "RedirectHostedZoneId"}.issubset(templates[filename]["Parameters"]):
@@ -33,6 +33,8 @@ def validate():
         variables = function["Environment"]["Variables"]
         if variables.get("PROD_CONFIG_PREFIX") != "ParameterPrefix" or variables.get("AUTH_PROVIDER") != "cognito":
             raise ValueError("Lambda configuration must use the stack parameter prefix and Cognito")
+        if variables.get("RUNTIME_CONFIG_VERSION") != "RuntimeConfigVersion":
+            raise ValueError("Both Lambdas must restart after runtime settings change")
         routing = resources[target + "Route"]["Properties"]
         if (function["Code"]["S3Key"] != target + "FuncS3Key" or routing["RouteKey"] != route
                 or routing["Target"] != "integrations/${" + target + "Integration}"

@@ -7,7 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "shared"))
 
-from app_config import create_store, load_config
+from app_config import load_config
+from storage import create_store
 from memo.assets import ASSETS, brand_assets
 from memo.auth import Auth
 from memo.presentation import generated_assets, render_html

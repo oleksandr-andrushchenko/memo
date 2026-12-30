@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from change_sets import review
 from domain_redirects import deploy_redirects, public_zone, read_domains
 from production_config import (
-    CONFIG_KEYS, LOCAL_KEYS, SECRET_KEYS, aws_json, bootstrap_values, cloud_values, read_env,
+    CONFIG_KEYS, LOCAL_KEYS, RUNTIME_KEYS, SECRET_KEYS, aws_json, bootstrap_values, cloud_values, read_env,
     validate_settings, write_bootstrap,
 )
 
@@ -48,8 +48,11 @@ def check_settings(path):
     if values.get("PROD_CONFIG_PREFIX"):
         if set(values) - LOCAL_KEYS:
             raise ValueError("Cloud mode requires a bootstrap-only .env.prod")
-        settings, _ = cloud_values(values)
-        return {**values, **settings}
+        versions = {}
+        settings, _ = cloud_values(values, versions=versions)
+        # Change both execution environments when SSM changes, even for identical ZIPs.
+        revision = "-".join(str(versions.get(key, 0)) for key in RUNTIME_KEYS)
+        return {**values, **settings, "RUNTIME_CONFIG_VERSION": revision}
     if "PROD_SECRETS_PREFIX" in values:
         raise ValueError("Missing production configuration prefix")
     if set(values) - LOCAL_KEYS - CONFIG_KEYS - SECRET_KEYS:
@@ -213,6 +216,7 @@ class Deployment:
                 return self.deploy("cf.yml", self.stack, parameters, template_bucket=bucket, code_only=True)
             domains, zones = self.domain_parameters()
             parameters.extend(domains)
+            parameters.append(f"RuntimeConfigVersion={settings.get('RUNTIME_CONFIG_VERSION', '0-0-0-0')}")
             certificate = self.output(self.stack + "-cert", "CertificateArn", "us-east-1")
             bucket = self.output(self.stack + "-code", "CodeBucketName")
             self.deploy("cf.yml", self.stack, [f"DeploymentName={self.stack}", f"ParameterPrefix={settings.get('PROD_CONFIG_PREFIX', '')}", f"Env={settings.get('APP_ENV') or 'dev'}", f"GoogleCredentialsSecretArn={settings.get('GOOGLE_CREDENTIALS_SECRET_ARN', '')}", f"SESSourceArn={settings.get('SES_SOURCE_ARN', '')}", f"SESFromEmail={settings.get('SES_FROM_EMAIL', '')}", *parameters, f"CertificateArn={certificate}", f"CodeBucketName={bucket}"], template_bucket=bucket)

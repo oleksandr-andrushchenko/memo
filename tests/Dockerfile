@@ -5,6 +5,8 @@ ENV PYTHONPATH=/app/shared:/app/api-lambda:/app/scripts PYTHONDONTWRITEBYTECODE=
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 RUN apt-get update && apt-get install -y --no-install-recommends git libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY scripts/requirements.txt /app/scripts/requirements.txt
+COPY shared/requirements.txt /app/shared/requirements.txt
+COPY tests/requirements-native.txt /app/tests/requirements-native.txt
 COPY tests/requirements.txt /app/tests/requirements.txt
 RUN pip install --no-cache-dir -r /app/tests/requirements.txt
 COPY shared /app/shared

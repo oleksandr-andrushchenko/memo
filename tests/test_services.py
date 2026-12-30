@@ -13,8 +13,8 @@ import uuid
 @unittest.skipUnless(os.environ.get("RUN_SERVICE_TESTS") == "1", "Service tests run in make tests")
 class ServiceTests(unittest.TestCase):
     def test_concurrent_rank_updates_with_single_vote_limit(self):
-        from app_config import create_store
-        from memo.store import Problem
+        from storage import create_store
+        from domain_models import Problem
         store = create_store()
         actor = store.account(uuid.uuid4().hex, "Voter")["id"]
         ids = [store.create_item(actor, "Concurrent proposal " + str(index)) for index in range(2)]
@@ -34,7 +34,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(store.query("ACTOR#" + actor, prefix="VOTE#")), 1)
 
     def test_common_ground_filters_rank_keys_before_paging(self):
-        from app_config import create_store
+        from storage import create_store
         store = create_store()
         human = store.account(uuid.uuid4().hex, "Human")["id"]
         agent = store.account(uuid.uuid4().hex, "Agent", "agent")["id"]
@@ -48,7 +48,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(store.snapshot(view="common", search=marker)["items"][0]["id"], first)
 
     def test_concurrent_voter_transitions_and_search(self):
-        from app_config import create_store
+        from storage import create_store
         store = create_store()
         actor = store.account(uuid.uuid4().hex, "Agent", "agent")["id"]
         marker = uuid.uuid4().hex
@@ -68,6 +68,16 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(history[-1]["after"]["agent"], int(supported))
                 self.assertEqual(len(history), 2 if supported else 3)
             self.assertTrue(store.rebuild_totals())
+
+    def test_separate_web_and_api_origins(self):
+        web = "http://web-lambda:5000"
+        api = os.environ["API_TEST_BASE_URL"]
+        for origin, path in ((web, "/api/state"), (web, "/api/health"), (api, "/"), (api, "/api/home")):
+            with self.subTest(origin=origin, path=path), self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(origin + path, timeout=5)
+            self.assertEqual(error.exception.code, 404)
+        with urllib.request.urlopen(web + "/api/home", timeout=5) as response:
+            self.assertIn(b'id="initial-state"', response.read())
 
     def test_web_proxy_and_two_accounts_with_api_access(self):
         web = os.environ["WEB_TEST_BASE_URL"]
@@ -98,7 +108,7 @@ class ServiceTests(unittest.TestCase):
                 return json.load(response)
 
         first, second = browser(), browser()
-        from app_config import create_store
+        from storage import create_store
         from auth_helpers import email_code
         store = create_store()
 

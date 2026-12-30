@@ -1,14 +1,16 @@
 name: memo-tests
 
 services:
-  web-lambda:
-    build:
-      context: .
-      dockerfile: web-lambda/Dockerfile
+  gateway:
+    image: nginx:1.28-alpine
     ports:
       - "127.0.0.1:${WEB_LAMBDA_PORT:-6210}:5000"
+    volumes:
+      - ./web-lambda/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       api-lambda:
+        condition: service_healthy
+      web-lambda:
         condition: service_healthy
 
   api-lambda:
@@ -20,7 +22,7 @@ services:
     environment: &test-database
       MEMO_TEST_NETWORK_GUARD: "1"
       TEST_EXTERNAL_CALL_LOG: /test-audit/external-calls.jsonl
-      PYTHONPATH: /app/shared:/app/api-lambda:/app/scripts:/test-support
+      PYTHONPATH: /app:/app/shared:/app/api-lambda:/app/scripts:/test-support
       APP_STAGE: local
       APP_ENV: test
       AUTH_PROVIDER: local
@@ -33,8 +35,8 @@ services:
       AWS_EC2_METADATA_DISABLED: "true"
       DYNAMODB_ENDPOINT: http://dynamodb:8000
       DYNAMODB_TABLE: app_test
-      ALLOWED_HOSTS: localhost:5000,api-lambda:5000,web-lambda:5000,localhost:${WEB_LAMBDA_PORT:-6210},localhost:${API_LAMBDA_PORT:-6211}
-      ALLOWED_ORIGIN: http://web-lambda:5000
+      ALLOWED_HOSTS: localhost:5000,api-lambda:5000,web-lambda:5000,gateway:5000,localhost:${WEB_LAMBDA_PORT:-6210},localhost:${API_LAMBDA_PORT:-6211}
+      ALLOWED_ORIGIN: http://gateway:5000
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -45,6 +47,26 @@ services:
       retries: 30
     volumes:
       - test-mail:/app/.emails
+      - ./tests/site-config.json:/app/shared/data.json:ro
+      - ./tests/support:/test-support:ro
+      - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
+
+  web-lambda:
+    build:
+      context: .
+      dockerfile: web-lambda/Dockerfile
+    environment:
+      <<: *test-database
+      PYTHONPATH: /app:/app/shared:/app/web-lambda:/test-support
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen(urllib.request.Request('http://localhost:5000/', method='HEAD'), timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    volumes:
       - ./tests/site-config.json:/app/shared/data.json:ro
       - ./tests/support:/test-support:ro
       - ./.tmp/test-external-calls.jsonl:/test-audit/external-calls.jsonl
@@ -68,12 +90,12 @@ services:
       dockerfile: tests/Dockerfile
     environment:
       <<: *test-database
-      PYTHONPATH: /app/shared:/app/api-lambda:/app/scripts:/test-support
+      PYTHONPATH: /app:/app/shared:/app/api-lambda:/app/scripts:/test-support
       API_TEST_BASE_URL: http://api-lambda:5000
-      WEB_TEST_BASE_URL: http://web-lambda:5000
+      WEB_TEST_BASE_URL: http://gateway:5000
       RUN_SERVICE_TESTS: "1"
     depends_on:
-      web-lambda:
+      gateway:
         condition: service_started
       api-lambda:
         condition: service_healthy

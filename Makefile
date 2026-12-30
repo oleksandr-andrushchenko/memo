@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-PYTHON ?= python3
+PYTHON ?= $(if $(wildcard .venv/bin/python),$(CURDIR)/.venv/bin/python,python3)
 LOCAL_ENV_FILE ?= .env
 PROD_ENV_FILE ?= .env.prod
 TEST_ENV_FILE := $(if $(wildcard .env.test.local),.env.test.local,$(if $(wildcard .env.test),.env.test,.env.test.example))
@@ -15,7 +15,7 @@ SCRIPTS_DC = $(LOCAL_DC) -f docker-compose.scripts.yml
 TEST_DC = WEB_LAMBDA_PORT=$(TEST_WEB_LAMBDA_PORT) API_LAMBDA_PORT=$(TEST_API_LAMBDA_PORT) DYNAMODB_PORT=$(TEST_DYNAMODB_PORT) $(DC) --env-file $(TEST_ENV_FILE) -p $(PROJECT_NAME)-tests -f docker-compose.test.yml
 AWS = $(PYTHON) scripts/aws.py --env-file "$(PROD_ENV_FILE)"
 CDN_PATHS ?=
-export PYTHONPATH := shared:api-lambda:scripts:tests/support
+export PYTHONPATH := .:shared:api-lambda:scripts:tests/support
 PORT ?= 8000
 DB ?= .local/memo.sqlite3
 export MEMO_DB := $(DB)
@@ -101,7 +101,7 @@ tests: ## Run pytest and JS checks in an isolated Docker Compose stack
 	exit $$status
 
 test: ## Run fast native Python tests (DynamoDB/service checks need their dependencies)
-	MEMO_TEST_NETWORK_GUARD=1 $(PYTHON) tests/run_native.py
+	MEMO_TEST_NETWORK_GUARD=1 PROD_CONFIG_PREFIX= TELEGRAM_BOT_TOKEN= TELEGRAM_CHAT_ID= IP_BLACKLIST= $(PYTHON) tests/run_native.py
 
 check: test ## Run native tests and JavaScript checks
 	node --check --input-type=module < static/scripts.js
@@ -109,13 +109,13 @@ check: test ## Run native tests and JavaScript checks
 	node --test tests/share.test.mjs tests/feed.test.mjs tests/auth.test.mjs tests/forms.test.mjs
 
 dev: ## Run the optional native SQLite app at localhost:8000
-	STORAGE_BACKEND=sqlite $(PYTHON) -m memo.server --port $(PORT)
+	STORAGE_BACKEND=sqlite $(PYTHON) -m local_server --port $(PORT)
 
 demo: ## Seed the optional native SQLite database
 	STORAGE_BACKEND=sqlite $(PYTHON) -m memo.cli seed
 
 test-browser: ## Exercise the native app in Chrome (Node 22+ and Chrome required)
-	node scripts/browser-smoke.mjs
+	PYTHON="$(PYTHON)" node scripts/browser-smoke.mjs
 
 generate-site-files: ## Build static browser assets into .site-build
 	$(PYTHON) scripts/generate_site_build.py

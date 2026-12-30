@@ -17,10 +17,14 @@ The [origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/
 forwards cookies. The distribution disables homepage caching and the handler
 returns `Cache-Control: no-store`. The API Lambda handles sign-in, participation
 and other API requests. Cognito handles Google sign-in
-directly without a signup Lambda. Local Compose keeps Nginx in front
-of the common Python server
+directly without a signup Lambda
 
-`shared/memo/dynamo_store.py` is used by Compose and Lambda. Conditional
+Each `handler.py` wraps its Starlette application with `shared/lambda_adapter.py`.
+Local Compose runs the same web and API controllers in separate Uvicorn
+services behind Nginx. Local aliases and static files stay in `web-lambda/local_web.py`
+
+`shared/dynamo_access.py` handles per-worker clients, pagination, batches and
+transactions. `shared/memo/dynamo_store.py` defines Memo's data operations. Conditional
 transactions update each vote, item counters, participant vote count and sorted
 ranking entries together. New tables initialize the index and aggregate statistics
 on first use. Existing tables retain a counting fallback until a guarded rebuild.

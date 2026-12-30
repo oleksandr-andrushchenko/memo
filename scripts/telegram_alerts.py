@@ -127,6 +127,8 @@ def main():
                 level = settings.get(LEVEL, "INFO")
                 print("Credentials configured" if configured else "Missing bot token or chat ID")
                 print("Telegram level", level if level in LEVELS else "unset or invalid")
+            if args.command != "status":
+                print("Run make deploy-infra to apply these settings to both Lambdas")
     except SetupError as error:
         parser.exit(1, str(error) + "\n")
     except (EOFError, KeyboardInterrupt):

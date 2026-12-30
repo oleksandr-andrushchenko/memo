@@ -1,3 +1,4 @@
+-r requirements-native.txt
 -r ../scripts/requirements.txt
 pytest>=8,<10
 moto[dynamodb]>=5,<6

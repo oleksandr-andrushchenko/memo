@@ -1,0 +1,4 @@
+-r ../shared/requirements.txt
+uvicorn==0.58.0
+httpx==0.29.0
+PyYAML>=6,<7

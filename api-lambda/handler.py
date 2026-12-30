@@ -1,7 +1,6 @@
-"""JSON API and authentication Lambda entry point."""
+"""API Lambda entry point."""
 
-from memo.lambda_adapter import invoke
+from app import app
+from lambda_adapter import make_handler
 
-
-def handler(event, context):
-    return invoke(event, web=False)
+handler = make_handler(app)

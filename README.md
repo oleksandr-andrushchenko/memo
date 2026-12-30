@@ -44,14 +44,20 @@ The example uses `WEB_LAMBDA_PORT=5300`, `API_LAMBDA_PORT=5301`, and
 remain running. Compose project and volume names are scoped by `PROJECT_NAME`.
 The primary browser URL uses **localhost**, matching the configured allowed origin
 
-`web-lambda` is the familiar local service name for the static Nginx origin. It
-proxies `/api/` to the Python `api-lambda` service. DynamoDB Local stores `app` in
-this project's named `dynamodb-data` volume. The local HTML request also goes to
-the API so the configured heading and description are present before JavaScript
-loads. The first 10 most-popular proposals and their vote totals are also embedded
-in the HTML, so reading the initial results does not require JavaScript or an API
-request from the browser. The client reuses the cards and their pagination cursor.
-Scrolling or choosing **Load more principles** requests the next batch
+The local Nginx gateway sends the homepage, `/api/home` and static files to
+`web-lambda`. Other `/api/` requests go to `api-lambda`. Each service runs its
+own Starlette application under Uvicorn. Both use the same DynamoDB Local
+table in this project's named `dynamodb-data` volume
+
+## Request handling
+
+Each Lambda's `handler.py` passes its application to `make_handler` in
+`shared/lambda_adapter.py`. The [web controller](web-lambda/app.py) renders
+the homepage. The [API controllers](api-lambda/app.py) handle named routes
+with [API request checks](api-lambda/deps.py). Route metadata lives in
+`shared/web_route_metadata.py` and `shared/api_route_metadata.py`.
+`shared/request_middleware.py` sets up the request, checks client access,
+handles errors and records the response status
 
 In production, CloudFront rewrites `/` and `/index.html` to `/api/home`. The
 shared HTTP API routes that exact path to the web Lambda and all other
@@ -387,6 +393,14 @@ revokes its token at the end. Keep credentials and tokens private
 
 ## Tests
 
+Docker installs its own dependencies. For native tests, development and
+building Lambda ZIPs, set up the Python environment once
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r tests/requirements-native.txt
+```
+
 ```bash
 make tests          # Familiar isolated Docker/pytest workflow, plus JS checks
 make check          # Fast native Python/JS checks; Python 3.12+ and Node 22+
@@ -420,8 +434,8 @@ retains drafts in memory; a full OAuth redirect cannot preserve them in that mod
 Authentication checks cover confirmation, reset, expiry/revocation, browser/API
 identity, OAuth binding/PKCE/replay, and one-time pending-action continuation
 
-`tests/test_endpoint_contract.py` runs the same scenarios against the real HTTP
-parser and Lambda/API Gateway adapter. Each test uses a fresh SQLite
+`tests/test_endpoint_contract.py` exercises the controllers through HTTPX's
+ASGI transport and the Lambda/API Gateway adapter. Each test uses a fresh SQLite
 database. Cognito calls and Google's OAuth token exchange are mocked, and
 unexpected external identity-service calls fail the test. No real Google or AWS
 credentials are required for these endpoint tests
@@ -442,7 +456,7 @@ size limits, and unknown routes. This is endpoint behavior coverage, not a claim
 of 100% code or branch coverage. To run only this suite:
 
 ```bash
-PYTHONPATH=shared:api-lambda:scripts python3 -m unittest discover -s tests -p test_endpoint_contract.py -v
+PYTHONPATH=.:shared:api-lambda:scripts:tests/support MEMO_TEST_NETWORK_GUARD=1 .venv/bin/python -m unittest discover -s tests -p test_endpoint_contract.py -v
 ```
 
 `make test-browser` uses an isolated SQLite database and Chrome profile, checks
@@ -479,12 +493,16 @@ cf.yml        Private S3, CloudFront, HTTP API, Python Lambdas, DynamoDB, IAM, D
 
 The homepage, static assets and `/api/*` share one CloudFront domain.
 CloudFront bypasses caching for homepage and API requests. S3 stays private behind Origin Access Control.
-Docker Compose and Lambda use the same single-table DynamoDB implementation.
+Docker Compose and Lambda share the DynamoDB operations in
+`shared/memo/dynamo_store.py`. The underlying `shared/dynamo_access.py` reuses
+a client per worker. Production isolates audit and security records in separate tables.
 Profiles, proposals, votes, chat messages, and application authentication records
 share the table's `pk` and `sk` keys. Website URLs live on profile items.
 Vote records and per-item and per-account counters change in one transaction.
-The Lambda runtime supplies boto3. Both ZIPs include shared code and site
-configuration. Only the web ZIP includes the homepage template
+The Lambda runtime supplies boto3. Each ZIP contains its own application,
+shared runtime modules, site configuration and the pinned dependencies in
+`shared/requirements.txt`. Only the web ZIP includes the homepage template.
+Local servers, SQLite storage and maintenance commands stay out of both ZIPs
 
 For a new installation, copy `.env.prod.example` to `.env.prod` and fill `AWS_STACK`, `AWS_PROJECT` (CLI profile),
 `AWS_REGION`, `AWS_OWNER`, `APP_STAGE`, `APP_ENV`, `DOMAIN_NAME`, and
@@ -540,14 +558,15 @@ exclude search strings, message bodies, proposal text and credentials
 
 Follow the [Telegram administrator setup](docs/telegram-alerts.md) to connect a
 dedicated private chat with `python3 scripts/telegram_alerts.py setup`. INFO is
-the default once both credentials are present. The production API refreshes
-settings on requests at most once per minute. Delivery is synchronous and best
-effort. [Request details and INFO events](docs/telegram-alerts.md#request-details)
+the default once both credentials are present. Both applications load Telegram
+and IP settings at startup. After updating these parameters, use the
+[reviewed stack update](docs/production-configuration.md#release-and-recovery)
+with `make deploy-infra` to refresh both functions. Delivery is synchronous and best effort. [Request details and INFO events](docs/telegram-alerts.md#request-details)
 cover the HTTP method, safe route, gateway request ID and client classifications.
 Telegram summaries omit account IDs, IP addresses, raw headers, credentials and user text
 
 `IP_BLACKLIST` accepts comma-separated IPv4 or IPv6 addresses and CIDR ranges.
-The API checks the peer and the viewer address set by CloudFront. Static S3
+Both Lambdas check the peer and the viewer address set by CloudFront. Static S3
 files remain public. Local HTTP checks the direct peer, which can be the
 Docker proxy. To suspend participation, use the actor ID in the event log.
 Reads, sign-in and logout remain available. Run these commands against the

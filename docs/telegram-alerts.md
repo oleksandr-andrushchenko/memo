@@ -1,6 +1,6 @@
 # Telegram administrator alerts
 
-The API forwards selected application events directly to a private Telegram chat through a dedicated bot. There is no incoming webhook, public bot command endpoint or web admin role. The setup utility runs on the operator's computer. The Lambda reads its settings from AWS Systems Manager Parameter Store in the deployment region
+Both Lambdas forward selected application events directly to a private Telegram chat through a dedicated bot. There is no incoming webhook, public bot command endpoint or web admin role. The setup utility runs on the operator's computer. Each Lambda reads its settings once at startup from AWS Systems Manager Parameter Store in the deployment region
 
 ## Account names
 
@@ -17,7 +17,7 @@ The [public Telegram channel](https://t.me/HumanAIMemoOrg) follows the `@PromptC
 
 ## First connection
 
-1. Deploy the updated API once using the normal [production release process](production-configuration.md). The updated API refreshes settings on warm requests. An older deployment can keep old settings until the next cold start
+1. Deploy both functions using the normal [production release process](production-configuration.md)
 2. Open [@BotFather](https://t.me/BotFather) in Telegram. Send `/newbot`, choose a name and choose an available username ending in `bot`. Keep the token private. Use a dedicated bot with no webhook or competing polling process
 3. From this repository, check your AWS profile and the project selected by the ignored `.env.prod` bootstrap. Run `make aws-login` first if your session expired. For this site expect the stack `humanaimemo` in `us-west-2`
 
@@ -28,7 +28,7 @@ python3 scripts/telegram_alerts.py setup
 
 4. Paste the token only at the hidden terminal prompt. The utility checks the bot with `getMe` and checks for a webhook. It prints the bot username and a new `/start` message. Open that bot privately, press Start, send the exact message from the terminal and press Enter in the terminal. Do not send the token to the bot
 5. The utility reads [getUpdates](https://core.telegram.org/bots/api#getupdates) and accepts only a private message with that exact challenge from the matching sender. It refuses ambiguous matches and different existing destinations. Type `yes` to send one connection test to the verified chat and save the settings at INFO. A failed test stops before any write
-6. Check for the connection test in Telegram, then rerun `status`. A setup test checks the bot connection. To check Lambda delivery, wait a minute and sign in on the site. Look for a blue sign-in alert with the project name, production stage, participant type and UTC time
+6. Check for the connection test in Telegram, then rerun `status`. A setup test checks the bot connection. Apply the saved settings with `make deploy-infra`. After both functions update, sign in on the site. Look for a blue sign-in alert with the project name, production stage, participant type and UTC time
 
 Use an operator identity with `ssm:GetParameters`, `ssm:GetParameter`, `ssm:PutParameter` and appropriate key access for the following parameters. The existing shared production lock covers setup and changes. Exit the setup command if you need to release the lock while waiting for a chat message
 
@@ -48,7 +48,7 @@ python3 scripts/telegram_alerts.py level WARNING
 python3 scripts/telegram_alerts.py level OFF
 ```
 
-Choose one command. Changes reach each running Lambda on its first request after the 60-second refresh interval. A refresh failure disables forwarding and retains the last valid IP block list until a successful refresh. This does not change the CloudWatch logging threshold
+Choose one command, then apply the change with `make deploy-infra`. Review the updates to both Lambda environments. Warm instances keep their original settings until replaced. The CloudWatch logging threshold stays the same
 
 | Level | What reaches Telegram |
 | --- | --- |
@@ -107,5 +107,5 @@ Delivery uses [sendMessage](https://core.telegram.org/bots/api#sendmessage) sync
 ## Troubleshooting and local development
 
 - If no message matches, check the bot username, use a private chat, send the entire new command, and stop any competing polling client. The utility reads the first 100 pending updates and never clears a webhook or discards old messages. Use a fresh bot if the backlog is full
-- For rotation or a different chat, turn forwarding OFF and let active instances refresh. Revoke a compromised token with BotFather. An authorized AWS operator can update both SecureString values in Parameter Store, then rerun setup to check the matching bot and destination. The helper refuses to redirect an existing configuration to a different chat
-- For local Compose, set the three matching variables in the ignored `.env` using a separate test bot and chat, then recreate the API container. Leave credentials blank to disable it. Native processes read exported variables at startup. Never use production credentials in tests
+- For rotation or a different chat, turn forwarding OFF and apply the change to both Lambdas with `make deploy-infra`. Revoke a compromised token immediately with BotFather. An authorized AWS operator can update both SecureString values in Parameter Store, then rerun setup to check the matching bot and destination and apply the new settings with `make deploy-infra`. The helper refuses to redirect an existing configuration to a different chat
+- For local Compose, set the three matching variables in the ignored `.env` using a separate test bot and chat, then recreate both application containers. Leave credentials blank to disable it. Native processes read exported variables at startup. Never use production credentials in tests

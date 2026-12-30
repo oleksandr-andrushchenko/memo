@@ -6,11 +6,12 @@ from datetime import date
 import random
 import time
 
-from app_config import create_store
+from domain_models import Problem
+from storage import create_store
 
 from . import audit
 from .presentation import without_final_period
-from .store import Problem, Store
+from .store import Store
 
 
 def seed(store):

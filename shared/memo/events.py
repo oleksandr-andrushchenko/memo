@@ -2,14 +2,14 @@
 
 import json
 import logging
-import os
 import re
 import sys
 import time
 import urllib.request
-from ipaddress import ip_network
 
-from .store import Problem
+from api_route_metadata import API_URL_ROUTES
+from domain_models import Problem
+from web_route_metadata import WEB_URL_ROUTES
 
 logger = logging.getLogger("memo.events")
 logger.setLevel(logging.INFO)
@@ -26,8 +26,7 @@ UI_SIMPLE = ("share_opened", "link_copied", "chat_opened", "statistics_opened", 
 
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "OFF")
-ACCOUNT_ACTIONS = ("register", "confirm", "resend", "password/forgot", "password/reset", "login",
-                   "development-login", "logout", "google/start", "google/callback", "google/register")
+ROUTE_NAMES = {path: name for name, path in (API_URL_ROUTES | WEB_URL_ROUTES).items() if name != "vote"}
 EVENT_NAMES = {
     "visitor_added": "New browser visitor", "register": "Account registered", "confirm": "Email confirmed",
     "resend": "Confirmation code requested", "password/forgot": "Password reset requested",
@@ -41,8 +40,8 @@ EVENT_NAMES = {
 def request_details(request, status=None):
     if request is None:
         return {}
-    method = request.command if request.command in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS") else "other"
-    path = request.path.partition("?")[0]
+    method = request.method if request.method in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS") else "other"
+    path = request.scope["path"]
     route = operation(path)
     if route == "vote":
         route = "/api/items/{id}/vote"
@@ -53,15 +52,11 @@ def request_details(request, status=None):
     else:
         route = "/{unknown}"
     details = {"method": method, "route": route}
-    try:
-        client = request.client_details()
-    except Exception:
-        # A telemetry failure must not interrupt an action or its error response.
-        client = {}
+    client = getattr(request.state, "client", {})
     for key in ("client", "browser", "major", "os", "device", "language", "country"):
         if client.get(key) and client[key] not in ("Other", "unknown"):
             details[key] = client[key]
-    request_id = getattr(request, "request_id", "")
+    request_id = request.scope.get("gateway_request_id") or request.scope.get("aws_request_id")
     if isinstance(request_id, str) and re.fullmatch(r"[a-zA-Z0-9_+=/-]{1,80}", request_id):
         details["request_id"] = request_id
     if status == 401:
@@ -70,7 +65,7 @@ def request_details(request, status=None):
             details["reason"] = "credentials rejected"
         elif authorization:
             details["reason"] = "invalid or expired token" if authorization.startswith("Bearer ") else "expected Bearer token"
-        elif request.cookies().get("memo_session"):
+        elif request.cookies.get("memo_session"):
             details["reason"] = "invalid or expired session"
         else:
             details["reason"] = "sign-in required"
@@ -79,10 +74,10 @@ def request_details(request, status=None):
 
 def access_line(request, status, details):
     # Never use the request Host, raw URL, Referer, IP or User-Agent.
-    origin = request.server.config.get("public_url") or getattr(request.server, "allowed_origin", "")
+    origin = request.state.site.get("public_url") or request.state.settings["allowed_origin"]
     if not re.fullmatch(r"https?://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/?", origin):
         origin = ""
-    protocol = getattr(request, "request_version", "")
+    protocol = request.scope.get("gateway_protocol", "HTTP/" + request.scope["http_version"])
     if protocol not in ("HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/3.0"):
         protocol = "-"
     target = origin.rstrip("/") + details["route"]
@@ -96,15 +91,15 @@ def log_action(level, message, summary, request, details):
         return
     # An action can precede validation, a redirect or a later failure. Wait for
     # the adapter to select the actual status before formatting its access line.
-    if not hasattr(request, "pending_logs"):
-        request.pending_logs = []
-    request.pending_logs.append((level, message, summary, details))
+    if not hasattr(request.state, "pending_logs"):
+        request.state.pending_logs = []
+    request.state.pending_logs.append((level, message, summary, details))
 
 
 def finish_request(request, status):
-    for level, message, summary, details in vars(request).pop("pending_logs", ()):
+    for level, message, summary, details in getattr(request.state, "pending_logs", ()):
         logger.log(level, message, extra=alert(summary, details, request, status))
-    diagnostic(request.path, status, request=request)
+    diagnostic(request.scope["path"], status, request=request)
 
 
 def alert(summary, details, request, status):
@@ -151,16 +146,9 @@ def ui_event(data, actor, *, request=None):
 
 def operation(path):
     path = path.partition("?")[0]
-    if path in ("/", "/api/home"):
-        return "home"
-    if path.startswith("/api/auth/") and path[10:] in ACCOUNT_ACTIONS:
-        return "auth/" + path[10:]
     if re.fullmatch("/api/items/[a-f0-9]{32}/vote", path):
         return "vote"
-    if path in ("/api/items", "/api/messages", "/api/ui-events", "/api/profile", "/api/submission",
-                "/api/auth/me", "/api/state", "/api/health", "/api/activity"):
-        return path[5:]
-    return "other"
+    return "home" if path == "/" else ROUTE_NAMES.get(path, "other")
 
 
 def rejection(status, path="", *, request=None):
@@ -250,28 +238,7 @@ class TelegramHandler(logging.Handler):
                 pass
 
 
-def runtime_settings(prefix="", client=None):
-    keys = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "IP_BLACKLIST", "TELEGRAM_LOG_LEVEL"}
-    if not prefix:
-        return {key: os.getenv(key, "") for key in keys}
-    if client is None:
-        import boto3
-        client = boto3.client("ssm")
-    names = {prefix + key: key for key in keys}
-    result = client.get_parameters(Names=sorted(names), WithDecryption=True)
-    settings = {}
-    for row in result["Parameters"]:
-        key = names[row["Name"]]
-        if row["Type"] != ("String" if key == "TELEGRAM_LOG_LEVEL" else "SecureString") or key in settings:
-            raise ValueError("Invalid runtime parameter")
-        settings[key] = row["Value"]
-    if set(result["InvalidParameters"]) != {prefix + key for key in keys - settings.keys()}:
-        raise ValueError("Incomplete runtime configuration")
-    return {key: value for key, value in settings.items() if value != "REPLACE_ME"}
-
-
 def configure(settings, *, stage="local", project="Memo"):
-    networks = tuple(ip_network(value.strip(), strict=False) for value in settings.get("IP_BLACKLIST", "").split(",") if value.strip())
     for handler in list(logger.handlers):
         if isinstance(handler, TelegramHandler):
             logger.removeHandler(handler)
@@ -283,4 +250,3 @@ def configure(settings, *, stage="local", project="Memo"):
             sys.stderr.write("Invalid TELEGRAM_LOG_LEVEL, Telegram logging disabled\n")
         else:
             logger.addHandler(TelegramHandler(token, chat, level, stage, project))
-    return networks

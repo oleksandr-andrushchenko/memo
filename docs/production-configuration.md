@@ -89,8 +89,9 @@ Migration needs scoped `ssm:GetParameters`, `ssm:GetParameter` and
 `ssm:PutParameter` plus appropriate key access. Deployment and maintenance
 read parameters under the shared lock. Only maintenance needs the application
 stack outputs. The web and API roles have read access to the four runtime parameters
-for Telegram and IP blocking. They load on cold start and refresh on the first
-request after 60 seconds. The browser receives none of these values. See the
+for Telegram and IP blocking. Each application loads them once at startup.
+If configuration cannot be read or validated, initialization fails and the next
+startup retries. The browser receives none of these values. See the
 [private Telegram connection guide](telegram-alerts.md) for setup and controls
 
 ## Release and recovery
@@ -143,6 +144,13 @@ After that release, use `make deploy-web-lambda` for the homepage template and
 `make deploy-api-lambda` for API code. Both update the application stack,
 omitting the other ZIP key so [CloudFormation keeps its deployed value](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html).
 Review unrelated template and configuration changes before either command.
+After changing Telegram or IP settings, run `make deploy-infra` with the
+intended uploaded ZIP versions. Review the change set for both functions.
+`RuntimeConfigVersion` combines four SSM parameter version numbers. A change
+updates both Lambda environments even when the ZIPs are unchanged. Warm
+instances retain their startup settings until replaced. A single-function code
+update leaves the shared configuration version alone
+
 For shared code, update both packages together. For site configuration, update
 both packages and then run `make deploy-site-files` to refresh static assets.
 For a site already serving CDN-hosted dependencies, publish the self-hosted
@@ -192,7 +200,7 @@ and read access to the stack outputs. Example of a read-only command:
 
 ```sh
 docker compose -f docker-compose.scripts.production.yml run --rm --build \
-  scripts-production python3 -c 'from app_config import create_store; print(type(create_store()).__name__)'
+  scripts-production python3 -c 'from storage import create_store; print(type(create_store()).__name__)'
 ```
 
 From worktrees, set `PROD_CONFIG_DIR` to the main production-file directory

@@ -13,6 +13,7 @@ import sys
 SECRET_KEYS = frozenset({
     'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'IP_BLACKLIST',
 })
+RUNTIME_KEYS = ('TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_LOG_LEVEL', 'IP_BLACKLIST')
 CONFIG_KEYS = frozenset({
     'TELEGRAM_LOG_LEVEL',
     'AWS_OWNER', 'APP_STAGE', 'APP_ENV', 'DOMAIN_NAME', 'HOSTED_ZONE_ID',
@@ -125,7 +126,7 @@ def validate_prefix(prefix):
         raise ConfigurationError('Use an absolute parameter prefix ending in /')
 
 
-def parameter_values(bootstrap, reader=aws_json):
+def parameter_values(bootstrap, reader=aws_json, *, versions=None):
     validate_prefix(bootstrap['PROD_CONFIG_PREFIX'])
     config, credentials = {}, {}
     names = {bootstrap['PROD_CONFIG_PREFIX'] + key: key for key in sorted(CONFIG_KEYS | SECRET_KEYS)}
@@ -144,14 +145,19 @@ def parameter_values(bootstrap, reader=aws_json):
             seen.add(name)
             target = credentials if names[name] in SECRET_KEYS else config
             target[names[name]] = value
+            if versions is not None and names[name] in RUNTIME_KEYS:
+                version = parameter.get('Version')
+                if type(version) is not int or version < 1:
+                    raise ConfigurationError('Invalid runtime parameter version')
+                versions[names[name]] = version
         missing = response.get('InvalidParameters', [])
         if len(missing) != len(set(missing)) or set(missing) != set(requested) - seen:
             raise ConfigurationError('Incomplete production parameter response')
     return config, credentials
 
 
-def cloud_values(bootstrap, reader=aws_json):
-    config, credentials = parameter_values(bootstrap, reader)
+def cloud_values(bootstrap, reader=aws_json, *, versions=None):
+    config, credentials = parameter_values(bootstrap, reader, versions=versions)
     config = {key: value for key, value in config.items() if value != PLACEHOLDER}
     credentials = {key: value for key, value in credentials.items() if value != PLACEHOLDER}
     validate_settings(config, credentials)

@@ -36,7 +36,7 @@ class ProductionToolingTests(unittest.TestCase):
         self.assertEqual(service, "ssm")
         if operation == "get-parameters":
             return {
-                "Parameters": [{"Name": name, "Value": self.records[name], "Type": config.parameter_type(name)} for name in payload["Names"] if name in self.records],
+                "Parameters": [{"Name": name, "Value": self.records[name], "Type": config.parameter_type(name), "Version": 1} for name in payload["Names"] if name in self.records],
                 "InvalidParameters": [name for name in payload["Names"] if name not in self.records],
             }
         if operation == "put-parameter":
@@ -57,7 +57,7 @@ class ProductionToolingTests(unittest.TestCase):
 
     def deployment(self, path):
         self.migrate(True)
-        with patch("aws.cloud_values", side_effect=lambda values: config.cloud_values(values, self.reader)):
+        with patch("aws.cloud_values", side_effect=lambda values, **kwargs: config.cloud_values(values, self.reader, **kwargs)):
             return Deployment(path, site_file=self.root / "data.json")
 
     def test_preflight_and_safe_aws_errors(self):
@@ -177,13 +177,38 @@ class ProductionToolingTests(unittest.TestCase):
     def test_deployment_resolves_current_cloud_values_without_using_local_environment(self):
         self.migrate(True)
         bootstrap = config.bootstrap_values(self.path)
-        with patch("aws.cloud_values", side_effect=lambda values: config.cloud_values(values, self.reader)), patch.dict(os.environ, {"DOMAIN_NAME": "local.example.test"}):
+        with patch("aws.cloud_values", side_effect=lambda values, **kwargs: config.cloud_values(values, self.reader, **kwargs)), patch.dict(os.environ, {"DOMAIN_NAME": "local.example.test"}):
             first = Deployment(self.path, dry_run=True)
             self.records["/memo/prod/DOMAIN_NAME"] = "updated.example.test"
             second = Deployment(self.path, dry_run=True)
         self.assertEqual(first.settings["DOMAIN_NAME"], "memo.example.test")
         self.assertEqual(second.settings["DOMAIN_NAME"], "updated.example.test")
         self.assertEqual(config.bootstrap_values(self.path), bootstrap)
+
+    def test_ssm_versions_refresh_both_lambdas_without_disclosing_values(self):
+        self.migrate(True)
+        self.records["/memo/prod/IP_BLACKLIST"] = "192.0.2.55"
+        self.records["/memo/prod/TELEGRAM_LOG_LEVEL"] = "WARNING"
+
+        def reader(*args, **kwargs):
+            result = self.reader(*args, **kwargs)
+            for row in result["Parameters"]:
+                if row["Name"].endswith("IP_BLACKLIST"):
+                    row["Version"] = 7
+            return result
+
+        with patch("aws.cloud_values", side_effect=lambda values, **kwargs: config.cloud_values(values, reader, **kwargs)):
+            deployment = Deployment(self.path, dry_run=True, site_file=self.root / "data.json")
+        with patch.object(deployment, "output", return_value="bucket"), patch.object(deployment, "deploy") as deploy:
+            deployment.execute("deploy-infra")
+        parameters = deploy.call_args.args[2]
+        self.assertIn("RuntimeConfigVersion=0-0-1-7", parameters)
+        self.assertNotIn("192.0.2.55", str(parameters))
+        self.assertNotIn("WARNING", str(parameters))
+        resources = load_template(Path(__file__).resolve().parents[1] / "cf.yml")["Resources"]
+        for target in ("WebFunction", "ApiFunction"):
+            env = resources[target]["Properties"]["Environment"]["Variables"]
+            self.assertEqual(env["RUNTIME_CONFIG_VERSION"], "RuntimeConfigVersion")
 
     def test_scoped_cache_invalidation_and_atomic_build_version_update(self):
         link = self.root / "linked.env.prod"

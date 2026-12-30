@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from auth_helpers import email_code
 from memo.auth import Auth
-from memo.store import Problem, Store, digest
+from memo.store import Store
+from domain_models import Problem, digest
 
 
 class AuthTests(unittest.TestCase):

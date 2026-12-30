@@ -8,6 +8,7 @@ import test_store
 
 try:
     import boto3
+    from botocore.client import BaseClient
     from moto import mock_aws
     from memo.dynamo_store import DynamoStore
 except ImportError:
@@ -32,6 +33,14 @@ class DynamoTests(test_store.StoreTests):
         self.human = self.store.account("test:alex", "Alex")
         self.agent = self.store.account("test:helper", "Helper", "agent")
         self.item = self.store.create_item(self.human["id"], "Publish a public progress report.")
+
+    def test_each_worker_reuses_its_own_client(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            client = executor.submit(lambda: self.store.client).result()
+            self.assertIs(client, executor.submit(lambda: self.store.client).result())
+        self.assertIsNot(client, self.store.client)
 
     def test_production_style_tables_keep_audit_and_security_out_of_application_table(self):
         for name in ("audit_test", "security_test"):
@@ -69,16 +78,16 @@ class DynamoTests(test_store.StoreTests):
         self.run_concurrent(super().test_concurrent_single_votes_on_different_items_allow_only_one)
 
     def run_concurrent(self, test):
-        # Moto deep-copies mutable tables per transaction. Serialize individual
-        # mock API calls only. DynamoDB Local exercises real concurrent writes.
+        # Moto deep-copies mutable tables per transaction. Protect each mock API
+        # call across all worker clients. DynamoDB Local runs without this lock.
         lock = threading.Lock()
-        call = self.store.client._make_api_call
+        call = BaseClient._make_api_call
 
-        def locked_call(*args, **kwargs):
+        def locked_call(client, *args, **kwargs):
             with lock:
-                return call(*args, **kwargs)
+                return call(client, *args, **kwargs)
 
-        with patch.object(self.store.client, "_make_api_call", locked_call):
+        with patch.object(BaseClient, "_make_api_call", locked_call):
             test()
         self.assertTrue(self.store.rebuild_totals())
 

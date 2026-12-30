@@ -5,8 +5,8 @@ the OAuth token exchange are replaced at their service boundaries.
 """
 
 import base64
-import http.client
 import io
+from http.cookies import SimpleCookie
 import json
 import tempfile
 import unittest
@@ -17,11 +17,10 @@ from unittest.mock import patch
 
 from app_config import load_config
 from auth_helpers import email_code
-from memo.lambda_adapter import handle_event
+from app_helpers import api, gateway_request, http_request
 from memo.auth import Auth
-from memo.server import Handler
-from memo.store import Problem, Store, digest
-from test_http import MemorySocket
+from memo.store import Store
+from domain_models import Problem, digest
 
 
 class EndpointContract:
@@ -33,7 +32,7 @@ class EndpointContract:
         self.settings = load_config({
             "APP_STAGE": "local", "AUTH_PROVIDER": "local",
             "EMAIL_FILES_DIR": str(self.root / "emails"),
-            "ALLOWED_ORIGIN": "https://memo.example",
+            "ALLOWED_ORIGIN": "https://memo.example", "ALLOWED_HOSTS": "memo.example",
         }, site_file=self.root / "unused.json")
         self.credentials = {"email": "alex@example.test", "password": "a long test password", "name": "Alex", "kind": "agent"}
         # A test must explicitly mock every external-service call it exercises.
@@ -79,6 +78,13 @@ class EndpointContract:
     @staticmethod
     def cookie(response, name):
         return next(value.split(";", 1)[0] for value in response.cookies if value.startswith(name + "="))
+
+    def assert_cookie_cleared(self, response, name):
+        cookies = SimpleCookie()
+        for value in response.cookies:
+            cookies.load(value)
+        self.assertEqual(cookies[name].value, "")
+        self.assertEqual(cookies[name]["max-age"], "0")
 
     def test_internal_errors_log_only_the_error_type_not_provider_details(self):
         private = "private-provider-token private-callback-code user@example.test"
@@ -387,7 +393,7 @@ class EndpointContract:
                                 ("/api/messages", {"text": "Only one message"}, "b" * 32)):
             request = {**headers, "Idempotency-Key": key}
             self.expect("GET", "/api/submission", headers=request, status=404)
-            with patch("memo.server.event") as event:
+            with patch.object(api, "event") as event:
                 created = self.expect("POST", path, data, headers=request, status=201).body
                 self.assertEqual(self.expect("POST", path, data, headers=request, status=201).body, created)
                 event.assert_called_once()
@@ -558,7 +564,7 @@ class EndpointContract:
         self.expect("POST", path, {"kind": "human", "name": " "}, headers=signup, status=400)
         self.assertIsNone(self.store.first_actor())
         login = self.expect("POST", path, profile, headers=signup)
-        self.assertTrue(any("memo_oauth=;" in value and "Max-Age=0" in value for value in login.cookies))
+        self.assert_cookie_cleared(login, "memo_oauth")
         self.assertNotIn("access_token", login.body)
         user = login.body["user"]
         self.assertEqual((user["kind"], user["name"]), ("agent", "Public name"))
@@ -600,7 +606,7 @@ class EndpointContract:
             provider.assert_called_once_with("get_user", AccessToken="provider-token")
             self.assertIn(b"code_verifier=", exchange.call_args.args[0].data)
         self.assertEqual(callback.headers["location"], "/#auth=success")
-        self.assertTrue(any("memo_oauth=;" in value and "Max-Age=0" in value for value in callback.cookies))
+        self.assert_cookie_cleared(callback, "memo_oauth")
         self.assertIn("SameSite=Lax", next(value for value in callback.cookies if value.startswith("memo_session=")))
         user = self.expect("GET", "/api/home", headers={"Cookie": self.cookie(callback, "memo_session")}).body["actor"]
         self.assertEqual(user["kind"], "agent")
@@ -631,7 +637,7 @@ class EndpointContract:
         for query in ("&error=access_denied&code=ignored", "&code=replay"):
             response = self.expect("GET", path + query, headers=binding, status=303)
             self.assertEqual(response.headers["location"], "/#auth=error")
-            self.assertEqual(self.cookie(response, "memo_oauth"), "memo_oauth=")
+            self.assert_cookie_cleared(response, "memo_oauth")
         self.assertIsNone(self.store.first_actor())
 
 
@@ -639,14 +645,9 @@ class HTTPEndpointTests(EndpointContract, unittest.TestCase):
     def request(self, method, path, data=None, headers=None, raw=None):
         body = raw if raw is not None else json.dumps(data).encode() if data is not None else b""
         values = {"Host": "memo.example", "Origin": "https://memo.example", "Content-Type": "application/json", "X-Memo-Request": "1", **(headers or {}), "Content-Length": str(len(body))}
-        head = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{key}: {value}\r\n" for key, value in values.items()) + "\r\n"
-        transport = MemorySocket(head.encode() + body)
-        server = SimpleNamespace(store=self.store, config=self.settings["site"], allowed_hosts={"memo.example"}, allowed_origin=self.settings["allowed_origin"], auth=Auth(self.store, self.settings))
-        Handler(transport, ("127.0.0.1", 1), server)
-        response = http.client.HTTPResponse(MemorySocket(bytes(transport.outgoing)))
-        response.begin()
-        raw_body = response.read()
-        return SimpleNamespace(status=response.status, headers={key.lower(): value for key, value in response.getheaders()}, cookies=response.headers.get_all("Set-Cookie", []), body=self.payload(raw_body.decode()))
+        response = http_request(method, path, body, values, self.store, self.settings)
+        return SimpleNamespace(status=response.status_code, headers=response.headers,
+                               cookies=response.headers.get_list("set-cookie"), body=self.payload(response.text))
 
 
 class LambdaEndpointTests(EndpointContract, unittest.TestCase):
@@ -661,5 +662,5 @@ class LambdaEndpointTests(EndpointContract, unittest.TestCase):
         parts = urlsplit(path)
         values = {"host": "memo.example", "origin": "https://memo.example", "content-type": "application/json", "x-memo-request": "1", **{key.lower(): value for key, value in (headers or {}).items()}}
         cookies = values.pop("cookie", "")
-        response = handle_event({"version": "2.0", "rawPath": parts.path, "rawQueryString": parts.query, "headers": values, "requestContext": {"http": {"method": method, "protocol": "HTTP/1.1"}}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True, "cookies": cookies.split("; ") if cookies else []}, self.store, self.settings, web=parts.path == "/api/home")
+        response = gateway_request({"version": "2.0", "rawPath": parts.path, "rawQueryString": parts.query, "headers": values, "requestContext": {"http": {"method": method, "protocol": "HTTP/1.1"}}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True, "cookies": cookies.split("; ") if cookies else []}, self.store, self.settings, homepage=parts.path == "/api/home")
         return SimpleNamespace(status=response["statusCode"], headers={key.lower(): value for key, value in response["headers"].items()}, cookies=response.get("cookies", []), body=self.payload(response["body"]))

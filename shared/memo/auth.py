@@ -14,7 +14,7 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
 
-from .store import Problem, account_id, clean_text, digest
+from domain_models import Problem, account_id, clean_text, digest
 
 SESSION_SECONDS = 7 * 24 * 3600
 GOOGLE_SECONDS = 600

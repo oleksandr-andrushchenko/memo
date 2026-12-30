@@ -34,12 +34,19 @@ class ToolingTests(unittest.TestCase):
             with zipfile.ZipFile(package) as archive:
                 root = Path(__file__).resolve().parents[1]
                 self.assertEqual(archive.read("handler.py"), (root / f"{target}-lambda/handler.py").read_bytes())
-                self.assertIn("shared/memo/lambda_adapter.py", archive.namelist())
+                self.assertEqual(archive.read("app.py"), (root / f"{target}-lambda/app.py").read_bytes())
+                self.assertIn("shared/lambda_adapter.py", archive.namelist())
+                self.assertIn("starlette/applications.py", archive.namelist())
+                self.assertNotIn("shared/memo/server.py", archive.namelist())
+                self.assertNotIn("shared/memo/cli.py", archive.namelist())
+                self.assertNotIn("shared/memo/store.py", archive.namelist())
+                self.assertNotIn("local_web.py", archive.namelist())
+                self.assertEqual("deps.py" in archive.namelist(), target == "api")
                 self.assertNotIn("shared/memo/signup.py", archive.namelist())
                 if target == "api":
-                    self.assertNotIn("web-lambda/index.html", archive.namelist())
+                    self.assertNotIn("index.html", archive.namelist())
                 else:
-                    self.assertIn(b'id="initial-state"', archive.read("web-lambda/index.html"))
+                    self.assertIn(b'id="initial-state"', archive.read("index.html"))
                 local = Path(__file__).resolve().parents[1] / "shared/data.json"
                 self.assertEqual("shared/data.json" in archive.namelist(), local.is_file())
                 if local.is_file():
@@ -57,10 +64,31 @@ class ToolingTests(unittest.TestCase):
             with zipfile.ZipFile(build_lambda(self.root, target=target)) as archive:
                 archive.extractall(directory)
             # Import from the extracted ZIP in a fresh interpreter, with no checkout on the path.
-            subprocess.run([sys.executable, "-c", """
+            environment = {
+                "PYTHONPATH": os.pathsep.join((str(directory / "shared"), str(support))),
+                "MEMO_TEST_NETWORK_GUARD": "1",
+                "TEST_EXTERNAL_CALL_LOG": os.environ.get("TEST_EXTERNAL_CALL_LOG", ""),
+            }
+            if os.environ.get("RUN_SERVICE_TESTS") == "1":
+                environment.update(STORAGE_BACKEND="dynamodb", DYNAMODB_ENDPOINT="http://dynamodb:8000",
+                                   DYNAMODB_TABLE="app_test", AWS_ACCESS_KEY_ID="dummy",
+                                   AWS_SECRET_ACCESS_KEY="dummy", AWS_EC2_METADATA_DISABLED="true")
+            subprocess.run([sys.executable, "-S", "-c", """
+import os
+import sitecustomize
 import sys
 from handler import handler
 from network_guard import VIOLATIONS
+
+if os.getenv("STORAGE_BACKEND") == "dynamodb":
+    # Only now expose the SDK supplied by the Lambda runtime.
+    import sysconfig
+    sys.path.append(sysconfig.get_path("purelib"))
+else:
+    from unittest.mock import Mock
+    import request_middleware
+    request_middleware.get_store = Mock()
+    request_middleware.get_store.return_value.snapshot.return_value = {}
 
 def request(path, method="GET"):
     return handler({"rawPath": path, "headers": {"host": "memo.example"},
@@ -74,10 +102,7 @@ if web:
     assert 'id="initial-state"' in home["body"] and home["cookies"][0].startswith("memo_visitor=")
     assert request("/api/home", "HEAD")["body"] == ""
 assert not VIOLATIONS
-""", target], cwd=directory, check=True, env={
-                "PYTHONPATH": os.pathsep.join((str(directory / "shared"), str(support))),
-                "MEMO_TEST_NETWORK_GUARD": "1", "MEMO_DB": str(directory / "test.sqlite3"),
-            })
+""", target], cwd=directory, check=True, env=environment)
 
     def test_central_config_uses_known_generic_site_settings_and_url_validation(self):
         site = self.root / "site.json"

@@ -2,6 +2,9 @@
 
 | PromptCatalog work | Memo adaptation |
 | --- | --- |
+| `2e5fbd5`, `289e424`, `bd37bba`, `5ef329d` | Use the sibling's Lambda entry points, ASGI adapter, invocation workers and separate Starlette applications with named controllers for Memo routes |
+| `c38b0c9`, `6d5bf52`, `413f29d` | Load settings at startup and share request middleware and IP checks. Keep private values in Parameter Store and use their versions to update both environments |
+| `4c8effb` | Separate per-worker DynamoDB access from Memo's schema, vote transactions and submission receipts |
 | `c38b0c9`, `67a9a78` | Separate homepage and API Lambda packages and incremental reviews of PromptCatalog and Examme |
 | `48521d2` | Skip message and chat author reads for HTML and closed chat. Poll only while chat is open, visible and online |
 | `41c8cb3` | Recover lost proposal and message responses with a per-account receipt written in the same transaction as the post |

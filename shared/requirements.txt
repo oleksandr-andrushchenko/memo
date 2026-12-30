@@ -1,0 +1,4 @@
+starlette==1.11.2
+anyio==4.16.0
+idna==3.22
+typing_extensions==4.16.0

@@ -15,6 +15,7 @@ Parameters:
   CodeBucketName: {Type: String}
   ApiFuncS3Key: {Type: String}
   WebFuncS3Key: {Type: String}
+  RuntimeConfigVersion: {Type: String, Default: '0-0-0-0', AllowedPattern: '[0-9]+(-[0-9]+){3}'}
   ParameterPrefix: {Type: String, Default: '', AllowedPattern: '^$|^/([A-Za-z0-9_.-]+/)+$'}
   GoogleCredentialsSecretArn: {Type: String, Default: ''}
   SESSourceArn: {Type: String, Default: ''}
@@ -228,6 +229,7 @@ Resources:
       Environment:
         Variables:
           PROD_CONFIG_PREFIX: !Ref ParameterPrefix
+          RUNTIME_CONFIG_VERSION: !Ref RuntimeConfigVersion
           PYTHONPATH: /var/task/shared
           STORAGE_BACKEND: dynamodb
           DYNAMODB_TABLE: !Ref DynamoDBTable
@@ -311,6 +313,7 @@ Resources:
       Environment:
         Variables:
           PROD_CONFIG_PREFIX: !Ref ParameterPrefix
+          RUNTIME_CONFIG_VERSION: !Ref RuntimeConfigVersion
           PYTHONPATH: /var/task/shared
           STORAGE_BACKEND: dynamodb
           DYNAMODB_TABLE: !Ref DynamoDBTable

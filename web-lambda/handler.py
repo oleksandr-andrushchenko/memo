@@ -1,7 +1,6 @@
-"""Render the uncached homepage for the current browser session."""
+"""Website Lambda entry point."""
 
-from memo.lambda_adapter import invoke
+from app import app
+from lambda_adapter import make_handler
 
-
-def handler(event, context):
-    return invoke(event, web=True)
+handler = make_handler(app)

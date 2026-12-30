@@ -7,7 +7,8 @@ from memo import audit
 from memo.auth import Auth
 from pathlib import Path
 
-from memo.store import Problem, Store, Submission, digest
+from memo.store import Store
+from domain_models import Problem, Submission, digest
 
 
 class StoreTests(unittest.TestCase):
