@@ -691,7 +691,7 @@ function render(snapshot) {
   $("#stat-voters").textContent = number.format(snapshot.stats.voters);
   $("#stat-proposals").textContent = number.format(snapshot.stats.proposals);
   for (const kind of ["human", "agent"]) {
-    for (const field of ["votes", "voters", "proposals"]) {
+    for (const field of ["participants", "voters", "votes", "proposals"]) {
       setText(`#${kind}-${field}`, number.format(snapshot.stats.by_kind[kind][field]));
     }
   }

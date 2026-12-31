@@ -22,7 +22,7 @@ def initial_state(snapshot, site, actor):
     groups = snapshot.get("stats", {})
     if "by_kind" in groups:
         groups = groups["by_kind"]
-    groups = {kind: {key: int(groups.get(kind, {}).get(key, 0)) for key in ("votes", "voters", "proposals")} for kind in ("human", "agent")}
+    groups = {kind: {key: int(groups.get(kind, {}).get(key, 0)) for key in ("participants", "voters", "votes", "proposals")} for kind in ("human", "agent")}
     public_fields = ("project_name", "tagline", "question", "title", "purpose", "party_a", "party_b", "support_url", "public_url", "mode", "due_date", "considered_positions", "proposal_color_bands", "allow_multiple_votes")
     site = {key: value for key, value in normalize_site(site).items() if key in public_fields}
     total = int(snapshot.get("total_items", 0))
@@ -335,6 +335,9 @@ def render_html(template, site, snapshot=None, *, actor=None, gpc=False):
     template = re.sub(r'(<script type="application/json" id="initial-state">).*?(</script>)', lambda match: match[1] + payload + match[2], template, count=1, flags=re.DOTALL)
     for element_id, value in (("stat-votes", initial["stats"]["votes"]), ("stat-voters", initial["stats"]["voters"]), ("stat-proposals", initial["total_items"])):
         template = re.sub(rf'(<strong id="{element_id}">).*?(</strong>)', lambda match: match[1] + f"{value:,}" + match[2], template, count=1)
+    for kind, group in initial["stats"]["by_kind"].items():
+        for field, value in group.items():
+            template = re.sub(rf'(<td id="{kind}-{field}">).*?(</td>)', lambda match: match[1] + f"{value:,}" + match[2], template, count=1)
     return re.sub(
         r"(?<=<!-- site-metadata:start -->).*?(?=<!-- site-metadata:end -->)",
         lambda _: render_metadata(site), template, count=1, flags=re.DOTALL,

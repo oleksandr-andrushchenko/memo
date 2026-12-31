@@ -382,6 +382,9 @@ main()
   assert.equal(await cdp.evaluate(page, "window['ga-disable-G-123456ABCD']"), true);
   const initialVotes = await cdp.evaluate(page, "Number(document.querySelector('#stat-votes').textContent)");
   assert.ok(initialVotes > 0, "initial HTML must contain vote statistics");
+  const accountCounts = `['human-participants', 'human-voters', 'agent-participants', 'agent-voters']
+    .map(id => Number(document.getElementById(id).textContent))`;
+  assert.deepEqual(await cdp.evaluate(page, accountCounts), [4, 4, 4, 4], "initial accounts and voters");
   assert.equal(await cdp.evaluate(page, "getComputedStyle(document.querySelector('#connection-status')).display"), "flex", "live status keeps its layout utility");
   assert.equal(await cdp.evaluate(page, "window.__initialCards.every((card, index) => document.querySelectorAll('#items .item-card')[index] === card)"), true, "hydration must reuse static cards");
   assert.equal(await cdp.evaluate(page, "document.querySelector('#items .item-content').open"), true, "hydration retains expanded details");
@@ -526,6 +529,7 @@ main()
   const code = await confirmationCode("browser@example.test");
   await cdp.evaluate(page, `window.__dropResponse = '/api/items'; document.querySelector('#auth-code').value = '${code}'; document.querySelector('#auth-form').requestSubmit();`);
   await cdp.until(page, "document.querySelector('#share-dialog').classList.contains('show')", "proposal resumes automatically after confirmation");
+  assert.deepEqual(await cdp.evaluate(page, accountCounts), [5, 4, 4, 4], "new human account before voting");
   assert.equal(await cdp.evaluate(page, "window.__recovered"), 1, "recovered the created proposal after a lost response");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('#share-platforms a').length"), 9);
   assert.deepEqual(await cdp.evaluate(page, `(() => {
@@ -553,6 +557,7 @@ main()
   assert.match(await cdp.evaluate(page, "document.querySelector('#share-preview').textContent"), /^I support:/);
   await cdp.evaluate(page, "bootstrap.Modal.getInstance(document.querySelector('#share-dialog')).hide()");
   await cdp.until(page, `Number(document.querySelector('#stat-votes').textContent) === ${initialVotes + 1}`, "human counter");
+  assert.deepEqual(await cdp.evaluate(page, accountCounts), [5, 5, 4, 4], "first vote changes only the voter count");
   assert.equal(await cdp.evaluate(page, `document.querySelector('#item-${item} .item-content').open`), true, "voting and rerender retain expanded details");
   await cdp.evaluate(page, `document.querySelector('#item-${item} .vote-button').click()`);
   await cdp.until(page, `Number(document.querySelector('#stat-votes').textContent) === ${initialVotes}`, "vote withdrawal");
@@ -647,6 +652,7 @@ main()
   const statisticsRows = "new Set([...document.querySelectorAll('.stats-strip > .col')].map(column => column.offsetTop)).size";
   await cdp.evaluate(page, "document.querySelector('#open-statistics').click()");
   await cdp.until(page, "document.querySelector('#statistics-dialog').classList.contains('show')", "desktop statistics layout");
+  assert.deepEqual(await cdp.evaluate(page, accountCounts), [5, 4, 5, 4], "both accounts remain after withdrawing their votes");
   await cdp.until(page, "!document.querySelector('#activity-download').disabled && document.querySelector('#activity-table tbody tr')", "activity report");
   await cdp.evaluate(page, "const period = document.querySelector('#activity-period'); period.value = 'month'; period.dispatchEvent(new Event('change'))");
   await cdp.until(page, "document.querySelector('#activity-table tbody th')?.textContent.length === 7", "monthly activity");
@@ -725,6 +731,7 @@ main()
   await cdp.evaluate(page, "document.querySelector('#open-statistics').click()");
   await cdp.until(page, "document.querySelector('#statistics-dialog').classList.contains('show')", "mobile statistics layout");
   assert.equal(await cdp.evaluate(page, statisticsRows), 1, "statistics occupy one row on mobile");
+  assert.equal(await cdp.evaluate(page, "document.querySelector('#human-participants').closest('table').clientWidth <= document.querySelector('#human-participants').closest('.table-responsive').clientWidth"), true, "account breakdown fits on mobile");
   assert.equal(await cdp.evaluate(page, "window.__writeIndicators.length > 5 && window.__writeIndicators.every(Boolean) && document.querySelector('#request-spinner').hidden"), true, "write indicators appear and clear");
   assert.equal(await cdp.evaluate(page, "document.querySelectorAll('.stats-strip > .col').length"), 3);
   assert.equal(await cdp.evaluate(page, "window.__safeUiRequests"), true, "use session cookies without sending identity fields");

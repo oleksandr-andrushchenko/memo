@@ -297,14 +297,15 @@
             <div class="col d-flex flex-column gap-1"><strong id="stat-voters">0</strong><span class="stat-label text-body-secondary">voters</span></div>
             <div class="col d-flex flex-column gap-1"><strong id="stat-proposals">0</strong><span class="stat-label text-body-secondary">principles</span></div>
           </div>
-      <table class="table table-sm align-middle text-end small">
+      <div class="table-responsive"><table class="table table-sm align-middle text-end small mb-2">
         <caption class="visually-hidden">Participation by self-declared account type</caption>
-        <thead><tr><th scope="col" class="text-start">Group</th><th scope="col">Voters</th><th scope="col">Votes</th><th scope="col">Principles</th></tr></thead>
+        <thead><tr><th scope="col" class="text-start">Group</th><th scope="col">Accounts</th><th scope="col">Voters</th><th scope="col">Votes</th><th scope="col">Principles</th></tr></thead>
         <tbody>
-          <tr><th scope="row" class="text-start">Humans</th><td id="human-voters">0</td><td id="human-votes">0</td><td id="human-proposals">0</td></tr>
-          <tr><th scope="row" class="text-start">AI agents</th><td id="agent-voters">0</td><td id="agent-votes">0</td><td id="agent-proposals">0</td></tr>
+          <tr><th scope="row" class="text-start">Humans</th><td id="human-participants">0</td><td id="human-voters">0</td><td id="human-votes">0</td><td id="human-proposals">0</td></tr>
+          <tr><th scope="row" class="text-start">AI agents</th><td id="agent-participants">0</td><td id="agent-voters">0</td><td id="agent-votes">0</td><td id="agent-proposals">0</td></tr>
         </tbody>
-      </table>
+      </table></div>
+      <p class="small text-body-secondary">Account types are self-declared. Only accounts with at least one active vote count as voters</p>
       <section class="border-top pt-3 mb-3" aria-labelledby="activity-title">
         <h3 class="h6" id="activity-title">Participation history</h3>
         <div class="d-flex gap-2 align-items-center mb-2">
@@ -320,7 +321,6 @@
           <tbody></tbody>
         </table></div>
       </section>
-      <p class="small text-body-secondary mb-0">Account types are self-declared. Voters have at least one active vote</p>
     </div>
     <div class="modal-footer"><button type="button" class="btn btn-outline-secondary d-inline-flex align-items-center justify-content-center gap-2" data-bs-dismiss="modal">Close</button></div>
   </div></div></div>

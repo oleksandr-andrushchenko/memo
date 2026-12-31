@@ -291,6 +291,21 @@ class PresentationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, field):
                     load_config({}, site_file=site_file)
 
+    def test_initial_statistics_include_accounts_without_votes(self):
+        store = Store(self.path / "stats.sqlite3")
+        store.account("test:human", "Alex")
+        store.account("test:agent", "Atlas", "agent")
+        store.account("test:other-agent", "Nova", "agent")
+        groups = store.snapshot()["stats"]
+        for stats in (groups, {"by_kind": groups}):
+            with self.subTest(stats=stats):
+                page = render_html(self.template, self.settings()["site"], {"stats": stats})
+                initial = json.loads(re.search(r'id="initial-state">(.*?)</script>', page, re.DOTALL)[1])
+                self.assertEqual(initial["stats"]["by_kind"], groups)
+                self.assertIn('<td id="human-participants">1</td>', page)
+                self.assertIn('<td id="agent-participants">2</td>', page)
+                self.assertEqual(initial["stats"]["voters"], 0)
+
     def test_static_build_has_first_ten_results_without_javascript(self):
         store = Store(self.path / "seed.sqlite3")
         with contextlib.redirect_stdout(io.StringIO()):
